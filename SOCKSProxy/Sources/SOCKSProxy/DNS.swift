@@ -60,13 +60,13 @@ struct DNS {
         packet.append(UInt8(value % UInt16(byteBase)))
     }
 
-    static func readUInt16(_ packet: [UInt8], at position: Int) -> Int {
+    static func readUInt16<Bytes: RandomAccessCollection>(_ packet: Bytes, at position: Int) -> Int where Bytes.Element == UInt8, Bytes.Index == Int {
         let highByte = Int(packet[position])
         let lowByte = Int(packet[position + 1])
         return highByte * byteBase + lowByte
     }
 
-    static func readName(_ packet: [UInt8], cursor: inout Int) throws -> String {
+    static func readName<Bytes: RandomAccessCollection>(_ packet: Bytes, cursor: inout Int) throws -> String where Bytes.Element == UInt8, Bytes.Index == Int {
         var position = cursor
         var positionAfterPointer: Int?
         var nameParts: [String] = []
@@ -126,11 +126,11 @@ struct DNS {
     }
 
     enum Reply {
-        case address([UInt8])
+        case addresses([[UInt8]])
         case failure
     }
     // nil повреждённый пакет, failure ответ не дал подходящего адреса
-    static func parseResponse(_ packet: [UInt8], expected: String) -> Reply? {
+    static func parseResponse<Bytes: RandomAccessCollection>(_ packet: Bytes, expected: String) -> Reply? where Bytes.Element == UInt8, Bytes.Index == Int {
         guard packet.count >= headerSize else { return nil }
         let isResponse = (packet[2] & 0x80) != 0
         let operationCode = packet[2] & 0x78
@@ -154,7 +154,7 @@ struct DNS {
             let answerCount = readUInt16(packet, at: 6)
             let isTruncated = (packet[2] & 0x02) != 0 //TC - усеченный ответ
             var aliases: [String: String] = [:]
-            var addresses: [String: [UInt8]] = [:]
+            var addresses: [String: [[UInt8]]] = [:]
 
             for _ in 0..<answerCount {
                 do {
@@ -174,7 +174,7 @@ struct DNS {
 
                     if recordClass == internetClass {
                         if recordType == typeA && dataLength == 4 {
-                            addresses[ownerName] = Array(packet[cursor..<dataEnd])
+                            addresses[ownerName, default: []].append(Array(packet[cursor..<dataEnd]))
                         }
                         if recordType == typeCNAME {
                             var aliasCursor = cursor
@@ -195,8 +195,8 @@ struct DNS {
             var currentName = expectedName
             var visitedNames = Set<String>()
             while visitedNames.insert(currentName).inserted {
-                if let ip = addresses[currentName] {
-                    return .address(ip)
+                if let ips = addresses[currentName] {
+                    return .addresses(ips)
                 }
                 guard let aliasName = aliases[currentName] else { break }
                 currentName = aliasName
