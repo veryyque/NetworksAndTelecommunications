@@ -144,10 +144,12 @@ final class CourseSession {
         if let server { triedEndpoints.insert(server) }
         var payload = Wire.JoinMsg()
         payload.gameName = gameName
+        payload.playerType = .human
         payload.playerName = playerName
         payload.requestedStatus = playing ? .playing : .viewing
         deadline = now + Constants.joinTimeoutMs
         joinSequence = try send(.join(payload))
+        if let server { print("Join #\(joinSequence) отправлен на \(server.address):\(server.port)") }
     }
 
     private func startTimer() {
@@ -269,7 +271,7 @@ final class CourseSession {
         if stopped { return }
 
         if let until = joinRecoveryUntil {
-            if time >= until { finish("Не найден новый ведущий для этой игры") }
+            if time >= until { finish("Вход в игру не подтверждён. Запрос отправлен на \(server.address):\(server.port).") }
             return
         }
 

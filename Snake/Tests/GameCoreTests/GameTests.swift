@@ -16,6 +16,23 @@ final class GameTests: XCTestCase {
         g.tick()
         XCTAssertEqual(g.players[1]?.body.first, Cell(9, 0))
     }
+    func testLocalCheatSpeedAndFoodPoints() throws {
+        var g = try board()
+        let guest = try g.join(name: "B", playing: false)
+        g.cheatPlayerID = 1
+        g.players[1]?.body = [Cell(1, 1), Cell(0, 1)]
+        g.players[1]?.heading = .right
+        g.players[guest]?.body = [Cell(1, 4), Cell(0, 4)]
+        g.steer(.down, id: guest, sequence: 1)
+        g.food = [Cell(2, 1), Cell(1, 5)]
+        g.tick()
+        XCTAssertEqual(g.players[1]?.score, 10)
+        XCTAssertEqual(g.players[guest]?.body.first, Cell(1, 4))
+        g.tick()
+        XCTAssertEqual(g.players[1]?.body.first, Cell(3, 1))
+        XCTAssertEqual(g.players[guest]?.body.first, Cell(1, 5))
+        XCTAssertEqual(g.players[guest]?.score, 1)
+    }
     func testFreedTail() throws {
         var g = try board()
         g.food = []

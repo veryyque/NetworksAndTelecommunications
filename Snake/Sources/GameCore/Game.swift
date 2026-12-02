@@ -17,6 +17,7 @@ private enum GameRules {
     static let noSteerSequence: Int64 = -1
     static let initialScore = 0
     static let maxScore = Int(Int32.max)
+    static let cheatFoodPoints = 10
     static let foodPoints = 1
     static let collisionPoints = 1
 }
@@ -66,6 +67,8 @@ public struct Game {
     public internal(set) var players: [Int: Participant] = [:]
     public internal(set) var food = Set<Cell>()
     public internal(set) var nextID = GameRules.firstPlayerID
+    var cheatPlayerID: Int?
+    private var skipOpponentMove = false
     public var targetFood: Int { reserve + players.values.filter { !$0.body.isEmpty }.count }
     public init(name: String, width: Int, height: Int, reserve: Int, interval: Int) throws {
         guard GameRules.gameNameBytes.contains(name.utf8.count), GameRules.boardDimension.contains(width),
@@ -130,6 +133,10 @@ public struct Game {
         replenish()
     }
     public mutating func leave(_ id: Int) {
+        if cheatPlayerID == id {
+            cheatPlayerID = nil
+            skipOpponentMove = false
+        }
         players.removeValue(forKey: id)
         if !players.values.contains(where: { $0.role == .master }), let deputy = players.first(where: { $0.value.role == .deputy })?.key {
             players[deputy]?.role = .master
@@ -146,8 +153,10 @@ public struct Game {
         players[id]?.latestSteer = sequence
     }
     public mutating func tick() { //вызывается MASTER каждый ход
+        if cheatPlayerID != nil { skipOpponentMove.toggle() }
         var eaten = Set<Cell>()
         for (id, var p) in players where !p.body.isEmpty {
+            if skipOpponentMove && id != cheatPlayerID { continue }
             p.heading = p.command?.1 ?? p.heading
             p.command = nil
             let d = p.heading.delta
@@ -155,7 +164,8 @@ public struct Game {
             let feeding = food.contains(head)
             if feeding {
                 eaten.insert(head)
-                p.score = min(GameRules.maxScore, p.score + GameRules.foodPoints)
+                let points = id == cheatPlayerID ? GameRules.cheatFoodPoints : GameRules.foodPoints
+                p.score = min(GameRules.maxScore, p.score + points)
             }
             if !feeding || p.body.count == GameRules.maxSnakeLength { p.body.removeLast() }
             p.body.insert(head, at: 0)
@@ -164,6 +174,7 @@ public struct Game {
         var dead = Set<Int>()
         let moved = players
         for (id, p) in moved {
+            if skipOpponentMove && id != cheatPlayerID { continue }
             guard let head = p.body.first else { continue }
             if p.body.dropFirst().contains(head) { dead.insert(id) }
             for (owner, other) in moved where owner != id && other.body.contains(head) {

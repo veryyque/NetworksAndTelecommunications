@@ -30,6 +30,7 @@ private func socketError() -> POSIXError { POSIXError(POSIXErrorCode(rawValue: e
 public final class UDPTransport {
     public static let group = Endpoint(address: "239.192.0.4", port: 9193)
     private let gameSocket: Int32
+    private let gamePort: UInt16
     private let interfaces: [in_addr]
     private var readers: [DispatchSourceRead] = []
     public private(set) var discoveryErrors: [String] = []
@@ -37,6 +38,16 @@ public final class UDPTransport {
 
     public init(queue: DispatchQueue, receive: @escaping Receive) throws {
         gameSocket = try Self.openSocket(port: UDPSettings.automaticPort) //открываю игровой сокет на любой свободный порт
+        var local = sockaddr_in()
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let fd = gameSocket
+        guard withAddress(&local, { getsockname(fd, $0, &length) }) == 0 else {
+            let error = socketError()
+            close(fd)
+            throw error
+        }
+        gamePort = UInt16(bigEndian: local.sin_port)
+        print("[UDP pid=\(getpid())] Открыт игровой порт \(gamePort)")
         interfaces = Self.multicastInterfaces()
         watch(gameSocket, multicast: false, queue: queue, receive: receive)
         do {
@@ -96,6 +107,7 @@ public final class UDPTransport {
     //прием данных
     private func watch(_ fd: Int32, multicast: Bool, queue: DispatchQueue, receive: @escaping Receive) {
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue) //оптимизированная проверка что сокет получил данные, предотвращаю активное ожидание
+        let port = gamePort
         source.setEventHandler {
             var buffer = [UInt8](repeating: 0, count: UDPSettings.receiveBufferSize) //датаграмма макс 1200 по тз
             for _ in 0..<UDPSettings.maxPacketsPerRead {
@@ -106,7 +118,13 @@ public final class UDPTransport {
                 guard UDPSettings.datagramSize.contains(count) else { continue }
                 var ip = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
                 guard inet_ntop(AF_INET, &peer.sin_addr, &ip, socklen_t(ip.count)) != nil else { continue }
-                receive(Data(buffer.prefix(count)), Endpoint(address: String(cString: ip), port: UInt16(bigEndian: peer.sin_port)), multicast)
+                let data = Data(buffer.prefix(count))
+                let sender = Endpoint(address: String(cString: ip), port: UInt16(bigEndian: peer.sin_port))
+                if let label = Self.logLabel(data) {
+                    let localPort = multicast ? Self.group.port : port
+                    print("[UDP pid=\(getpid())] RX \(sender.address):\(sender.port) → порт \(localPort) | \(label)")
+                }
+                receive(data, sender, multicast)
             }
         }
         source.setCancelHandler { close(fd) }
@@ -148,8 +166,29 @@ public final class UDPTransport {
                     socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
-        guard sent == data.count else { throw socketError() }
+        guard sent == data.count else {
+            let error = socketError()
+            print("[UDP pid=\(getpid())] Ошибка отправки порт \(gamePort) → \(peer.address):\(peer.port): \(error)")
+            throw error
+        }
+        if let label = Self.logLabel(data) {
+            print("[UDP pid=\(getpid())] TX порт \(gamePort) → \(peer.address):\(peer.port) | \(label)")
+        }
     }
+    private static func logLabel(_ data: Data) -> String? {
+        guard let message = try? Envelope.decode(data) else { return nil }
+        switch message.type {
+        case .announcement(let list):
+            return "Announcement #\(message.msgSeq) " + list.games.map(\.gameName).joined(separator: ", ")
+        case .join(let join):
+            return "Join #\(message.msgSeq) \(join.gameName)"
+        case .error(let error):
+            return "Error #\(message.msgSeq) \(error.errorMessage)"
+        default:
+            return nil
+        }
+    }
+
     public func announce(_ bytes: Data) -> [Error] { //отпрвка объявления игры через все интерфейсы для уведомления игроков об игре
         var failures: [Error] = []
         for var interface in interfaces {

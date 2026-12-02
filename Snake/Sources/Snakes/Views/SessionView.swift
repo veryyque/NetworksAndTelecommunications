@@ -297,6 +297,11 @@ struct SessionView: View {
             }
             Text("При создании на сервере параметры поля выбирает сервер курса.")
                 .font(.caption).foregroundStyle(.secondary)
+            Button("Играть с читами") {
+                showCreate = false
+                model.createLocalGame(withCheats: true)
+            }
+            .help("Локальная игра: +10 за еду для создателя, соперники ходят через раз")
             HStack {
                 Button("Отмена") { showCreate = false }.keyboardShortcut(.cancelAction)
                 Spacer()

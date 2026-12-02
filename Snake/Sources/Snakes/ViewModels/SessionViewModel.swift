@@ -40,11 +40,12 @@ final class SessionViewModel: ObservableObject {
         leave()
     }
 
-    func createLocalGame() {
+    func createLocalGame(withCheats: Bool = false) {
         guard game == nil, course == nil else { return }
         do {
             var local = try Game(name: title, width: width, height: height, reserve: reserve, interval: interval)
-            try local.join(name: player, playing: true)
+            let id = try local.join(name: player, playing: true)
+            if withCheats { local.cheatPlayerID = id }
             pendingGame = title
             let session = CourseSession(gameName: title, playerName: player, catalog: catalog) { [weak self] event in
                 DispatchQueue.main.async { [weak self] in self?.receive(event) }
