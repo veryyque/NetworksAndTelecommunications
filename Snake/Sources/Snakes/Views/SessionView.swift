@@ -223,7 +223,7 @@ struct SessionView: View {
             VStack(spacing: 0) {
                 playerRow(name: "Имя", score: "Очки", role: "Роль", status: "Статус")
                     .fontWeight(.semibold).background(Color.secondary.opacity(0.10))
-                ForEach(game.players.keys.sorted(), id: \.self) { id in
+                ForEach(game.players.keys.sorted {game.players[$0]!.score > game.players[$1]!.score}, id: \.self) { id in
                     if let p = game.players[id] {
                         Divider()
                         playerRow(name: p.name + (id == model.ownID ? " (вы)" : ""), score: String(p.score),
