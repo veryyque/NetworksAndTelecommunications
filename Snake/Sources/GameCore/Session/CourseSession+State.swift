@@ -5,6 +5,7 @@ private enum Constants {
     static let foodReserve = 0...10
     static let turnIntervalMs = 100...3000
     static let validPeerPorts: ClosedRange<Int32> = 1...Int32(UInt16.max)
+    static let loopbackAddress = "127.0.0.1"
     static let ipv4Octets = 4
     static let maxParticipants = 6
     static let maxSnakes = 4
@@ -43,7 +44,12 @@ extension CourseSession {
             } else {
                 guard player.hasIpAddress, player.hasPort, Constants.validPeerPorts.contains(player.port),
                       Self.validIPv4(player.ipAddress) else { return }
-                newAddresses[id] = Endpoint(address: player.ipAddress, port: UInt16(player.port))
+                //loopback в снимке указывает на компьютер отправившего его ведущего.
+                var address = player.ipAddress
+                if address == Constants.loopbackAddress, let server {
+                    address = server.address
+                }
+                newAddresses[id] = Endpoint(address: address, port: UInt16(player.port))
             }
         }
 

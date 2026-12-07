@@ -17,6 +17,16 @@
 		000000000000000000000014 /* ReliabilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000010 /* ReliabilityTests.swift */; };
 		000000000000000000000015 /* EnvelopeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000011 /* EnvelopeTests.swift */; };
 		00000000000000000000001E /* SwiftProtobuf in Frameworks */ = {isa = PBXBuildFile; productRef = 00000000000000000000001D /* SwiftProtobuf */; };
+		5732925130C5809C00FCBEA6 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000001 /* App.swift */; };
+		5732925230C5809C00FCBEA6 /* Game.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000002 /* Game.swift */; };
+		5732925330C5809C00FCBEA6 /* Reliability.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000003 /* Reliability.swift */; };
+		5732925430C5809C00FCBEA6 /* UDP.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000004 /* UDP.swift */; };
+		5732925530C5809C00FCBEA6 /* Envelope.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000005 /* Envelope.swift */; };
+		5732925630C5809C00FCBEA6 /* snakes.pb.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000006 /* snakes.pb.swift */; };
+		5732925730C5809C00FCBEA6 /* SessionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000001 /* SessionView.swift */; };
+		5732925830C5809C00FCBEA6 /* SessionViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000002 /* SessionViewModel.swift */; };
+		5732925930C5809C00FCBEA6 /* LANHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000020 /* LANHost.swift */; };
+		5732925B30C5809C00FCBEA6 /* SwiftProtobuf in Frameworks */ = {isa = PBXBuildFile; productRef = 5732924E30C5809C00FCBEA6 /* SwiftProtobuf */; };
 		AB0000000000000000000005 /* SessionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000001 /* SessionView.swift */; };
 		AB0000000000000000000006 /* SessionViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000002 /* SessionViewModel.swift */; };
 		AB0000000000000000000021 /* LANHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000020 /* LANHost.swift */; };
@@ -45,6 +55,7 @@
 		000000000000000000000017 /* snakes.proto */ = {isa = PBXFileReference; lastKnownFileType = text; path = snakes.proto; sourceTree = "<group>"; };
 		000000000000000000000018 /* Snakes.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Snakes.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		000000000000000000000019 /* SnakesTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SnakesTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		5732926030C5809C00FCBEA6 /* Snakes Deputy.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Snakes Deputy.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		AB0000000000000000000001 /* SessionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionView.swift; sourceTree = "<group>"; };
 		AB0000000000000000000002 /* SessionViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionViewModel.swift; sourceTree = "<group>"; };
 		AB0000000000000000000003 /* generate.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = generate.sh; sourceTree = "<group>"; };
@@ -52,8 +63,21 @@
 		AB0000000000000000000020 /* LANHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LANHost.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		5732926130C5809C00FCBEA6 /* PBXFileSystemSynchronizedBuildFileExceptionSet */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				CourseCatalog.swift,
+				CourseSession.swift,
+				"CourseSession+Messsages.swift",
+				"CourseSession+State.swift",
+			);
+			target = 5732924D30C5809C00FCBEA6 /* Snakes Deputy */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
 /* Begin PBXFileSystemSynchronizedRootGroup section */
-		5732922830BF24A900FCBEA6 /* Session */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Session; sourceTree = "<group>"; };
+		5732922830BF24A900FCBEA6 /* Session */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (5732926130C5809C00FCBEA6 /* PBXFileSystemSynchronizedBuildFileExceptionSet */, ); explicitFileTypes = {}; explicitFolders = (); path = Session; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -69,6 +93,14 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5732925A30C5809C00FCBEA6 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5732925B30C5809C00FCBEA6 /* SwiftProtobuf in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -97,6 +129,7 @@
 			children = (
 				000000000000000000000018 /* Snakes.app */,
 				000000000000000000000019 /* SnakesTests.xctest */,
+				5732926030C5809C00FCBEA6 /* Snakes Deputy.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -255,6 +288,29 @@
 			productReference = 000000000000000000000019 /* SnakesTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		5732924D30C5809C00FCBEA6 /* Snakes Deputy */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5732925D30C5809C00FCBEA6 /* Build configuration list for PBXNativeTarget "Snakes Deputy" */;
+			buildPhases = (
+				5732925030C5809C00FCBEA6 /* Sources */,
+				5732925A30C5809C00FCBEA6 /* Frameworks */,
+				5732925C30C5809C00FCBEA6 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				5732922830BF24A900FCBEA6 /* Session */,
+			);
+			name = "Snakes Deputy";
+			packageProductDependencies = (
+				5732924E30C5809C00FCBEA6 /* SwiftProtobuf */,
+			);
+			productName = Snakes;
+			productReference = 5732926030C5809C00FCBEA6 /* Snakes Deputy.app */;
+			productType = "com.apple.product-type.application";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -286,6 +342,7 @@
 			targets = (
 				000000000000000000000024 /* Snakes */,
 				00000000000000000000002B /* SnakesTests */,
+				5732924D30C5809C00FCBEA6 /* Snakes Deputy */,
 			);
 		};
 /* End PBXProject section */
@@ -299,6 +356,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		00000000000000000000002A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5732925C30C5809C00FCBEA6 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -331,6 +395,22 @@
 				000000000000000000000013 /* GameTests.swift in Sources */,
 				000000000000000000000014 /* ReliabilityTests.swift in Sources */,
 				000000000000000000000015 /* EnvelopeTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5732925030C5809C00FCBEA6 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5732925130C5809C00FCBEA6 /* App.swift in Sources */,
+				5732925230C5809C00FCBEA6 /* Game.swift in Sources */,
+				5732925330C5809C00FCBEA6 /* Reliability.swift in Sources */,
+				5732925430C5809C00FCBEA6 /* UDP.swift in Sources */,
+				5732925530C5809C00FCBEA6 /* Envelope.swift in Sources */,
+				5732925630C5809C00FCBEA6 /* snakes.pb.swift in Sources */,
+				5732925730C5809C00FCBEA6 /* SessionView.swift in Sources */,
+				5732925830C5809C00FCBEA6 /* SessionViewModel.swift in Sources */,
+				5732925930C5809C00FCBEA6 /* LANHost.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -419,6 +499,30 @@
 			};
 			name = Release;
 		};
+		5732925E30C5809C00FCBEA6 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_TESTABILITY = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = edu.nsu.networks.snakes;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Debug;
+		};
+		5732925F30C5809C00FCBEA6 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_TESTABILITY = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = edu.nsu.networks.snakes;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -449,10 +553,27 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		5732925D30C5809C00FCBEA6 /* Build configuration list for PBXNativeTarget "Snakes Deputy" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5732925E30C5809C00FCBEA6 /* Debug */,
+				5732925F30C5809C00FCBEA6 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCRemoteSwiftPackageReference section */
 		00000000000000000000001C /* XCRemoteSwiftPackageReference "swift-protobuf" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/apple/swift-protobuf.git";
+			requirement = {
+				kind = exactVersion;
+				version = 1.30.0;
+			};
+		};
+		5732924F30C5809C00FCBEA6 /* XCRemoteSwiftPackageReference "swift-protobuf" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/apple/swift-protobuf.git";
 			requirement = {
@@ -466,6 +587,11 @@
 		00000000000000000000001D /* SwiftProtobuf */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 00000000000000000000001C /* XCRemoteSwiftPackageReference "swift-protobuf" */;
+			productName = SwiftProtobuf;
+		};
+		5732924E30C5809C00FCBEA6 /* SwiftProtobuf */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5732924F30C5809C00FCBEA6 /* XCRemoteSwiftPackageReference "swift-protobuf" */;
 			productName = SwiftProtobuf;
 		};
 /* End XCSwiftPackageProductDependency section */

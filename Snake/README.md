@@ -4,13 +4,27 @@
 
 Откройте `Snake.xcodeproj`, выберите схему **Snakes** и устройство **My Mac**. Нажмите **⌘R** для запуска или **⌘U** для тестов. При первом открытии Xcode загрузит SwiftProtobuf 1.30.0.
 
-Чтобы проверить сервер, введи имя игрока и новое имя игры, выбери **Создать игру → На сервере курса**. После появления поля нажми **Открыть веб-наблюдатель** и найди игру по этому имени. Пока смотришь, оставь приложение подключённым. Стрелки и WASD передают повороты на сервер. Для серверной игры размер поля, запас еды и интервал выбирает сервер.
+Чтобы проверить сервер, введи имя игрока и новое имя игры, выбери **Создать игру → На сервере курса**. После появления поля нажми **Открыть веб-наблюдатель** и найди игру по этому имени. Пока смотришь, оставь приложение подключённым. Стрелки передают повороты на сервер. Для серверной игры размер поля, запас еды и интервал выбирает сервер.
 
-Те же действия из терминала:
+### Сборка и запуск из терминала
+
+В папке `Snake` рядом с `Snake.xcodeproj` выполни команду ниже. После успешной сборки откроется игра, а в терминале появятся её логи. Чтобы проверить изменения во всех экземплярах игры, закрой старые окна приложения через **⌘Q** и запусти каждый экземпляр заново.
 
 ```sh
-open Snake.xcodeproj
-xcodebuild -project Snake.xcodeproj -scheme Snakes -destination 'platform=macOS' -derivedDataPath .build/xcode build
+xcodebuild -project Snake.xcodeproj -scheme Snakes -configuration Debug \
+  -destination 'platform=macOS' -derivedDataPath .build/xcode build &&
+  .build/xcode/Build/Products/Debug/Snakes.app/Contents/MacOS/Snakes
+```
+
+Для повторного запуска уже собранной версии выполни:
+
+```sh
+.build/xcode/Build/Products/Debug/Snakes.app/Contents/MacOS/Snakes
+```
+
+Запуск тестов:
+
+```sh
 xcodebuild -project Snake.xcodeproj -scheme Snakes -destination 'platform=macOS' -derivedDataPath .build/xcode test
 ```
 

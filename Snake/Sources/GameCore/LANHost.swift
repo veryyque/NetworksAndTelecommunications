@@ -21,6 +21,7 @@ final class LANHost {
     typealias Wire = Snakes_V2_GameMessage
     private struct Peer {
         let endpoint: Endpoint
+        var snapshotSourceIP: String?
         var received: UInt64
         var sent: UInt64
         var statusOrder: Int64 = Constants.noSequence
@@ -315,7 +316,19 @@ final class LANHost {
     @discardableResult
     private func send(_ type: Wire.OneOf_Type, to peer: Int, now: UInt64) -> Int64? {
         guard let endpoint = peers[peer]?.endpoint, let seq = nextSequence() else { return nil }
-        let message = packet(type, sequence: seq, peer: peer)
+        var message = packet(type, sequence: seq, peer: peer)
+        if case var .state(snapshot) = type, endpoint.address != "127.0.0.1",
+           snapshot.state.players.players.contains(where: { $0.ipAddress == "127.0.0.1" }) {
+            if peers[peer]?.snapshotSourceIP == nil {
+                peers[peer]?.snapshotSourceIP = transport.sourceAddress(toward: endpoint)
+            }
+            if let address = peers[peer]?.snapshotSourceIP {
+                for index in snapshot.state.players.players.indices where snapshot.state.players.players[index].ipAddress == "127.0.0.1" {
+                    snapshot.state.players.players[index].ipAddress = address
+                }
+                message.type = .state(snapshot)
+            }
+        }
         guard let bytes = encode(message) else { return nil }
         var pending = peers[peer]?.pending ?? [:]
         pending = pending.filter { seq - $0.key < Constants.replyWindowSize }

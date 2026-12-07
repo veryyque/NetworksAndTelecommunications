@@ -226,7 +226,16 @@ final class CourseSession {
         host.start(now: now, inherited: inherited)
     }
 
+    private func failoverPeer(_ id: Int32?, at endpoint: Endpoint? = nil) -> String {
+        let key = id.map { Int($0) }
+        let role = key.flatMap { lastGame?.players[$0]?.role.rawValue } ?? "?"
+        let address = endpoint ?? key.flatMap { addresses[$0] }
+        let peer = address.map { "\($0.address):\($0.port)" } ?? "?"
+        return "id=\(id.map { String($0) } ?? "?") role=\(role) endpoint=\(peer)"
+    }
+
     func switchMaster(id: Int32, endpoint: Endpoint) {
+        print("[FAILOVER] switchMaster: я {\(failoverPeer(playerID))}, прежний MASTER {\(failoverPeer(masterID, at: server))}, новый MASTER {\(failoverPeer(id, at: endpoint))}; роли по последнему State")
         server = endpoint
         masterID = id
         incoming = ReplyWindow()
@@ -243,22 +252,32 @@ final class CourseSession {
     }
 
     func promote() {
+        print("[FAILOVER] promote: кандидат {\(failoverPeer(playerID))}, прежний MASTER {\(failoverPeer(masterID, at: server))}, сохранённое поле=\(lastGame != nil)")
         guard var game = lastGame, let playerID, let masterID else {
             finish("Нет сохранённого состояния для смены ведущего")
             return
         }
+        print("[FAILOVER] promote: принимаю роль MASTER, id=\(playerID)")
         game.leave(Int(masterID))
         becomeHost(game, id: Int(playerID), inherited: true)
     }
 
     private func masterTimedOut() {
+        print("[FAILOVER] masterTimedOut: я {\(failoverPeer(playerID))}, истёк тайм-аут MASTER {\(failoverPeer(masterID, at: server))}, stateOrder=\(lastOrder)")
         guard let playerID, let game = lastGame,
               let deputy = game.players.first(where: { $0.value.role == .deputy })?.key else {
             finish("Связь с ведущим потеряна")
             return
         }
+        print("[FAILOVER] masterTimedOut: заместитель {\(failoverPeer(Int32(deputy)))}")
         if deputy == Int(playerID) { promote(); return }
         guard let endpoint = addresses[deputy], masterID != Int32(deputy) else {
+            if addresses[deputy] == nil {
+                print("[FAILOVER] Заместитель недоступен: в addresses нет IP и порта для DEPUTY id=\(deputy)")
+            }
+            if masterID == Int32(deputy) {
+                print("[FAILOVER] Заместитель недоступен: DEPUTY id=\(deputy) уже выбран ведущим, тайм-аут истёк снова")
+            }
             finish("Заместитель недоступен")
             return
         }

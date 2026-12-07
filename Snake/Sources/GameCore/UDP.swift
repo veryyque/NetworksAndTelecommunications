@@ -150,6 +150,25 @@ public final class UDPTransport {
         return isLocalAddress(endpoint.address)
     }
 
+    // Каким локальным IP система воспользуется для связи с этим участником.
+    func sourceAddress(toward peer: Endpoint) -> String? {
+        var destination = sockaddr_in()
+        destination.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        destination.sin_family = sa_family_t(AF_INET)
+        destination.sin_port = peer.port.bigEndian
+        guard inet_pton(AF_INET, peer.address, &destination.sin_addr) == 1 else { return nil }
+        let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var size = socklen_t(MemoryLayout<sockaddr_in>.size)
+        guard withAddress(&destination, { connect(fd, $0, size) }) == 0 else { return nil }
+        var local = sockaddr_in()
+        guard withAddress(&local, { getsockname(fd, $0, &size) }) == 0 else { return nil }
+        var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+        guard inet_ntop(AF_INET, &local.sin_addr, &buffer, socklen_t(buffer.count)) != nil else { return nil }
+        return String(cString: buffer)
+    }
+
     public func send(_ data: Data, to peer: Endpoint) throws {
         guard UDPSettings.datagramSize.contains(data.count) else { throw POSIXError(.EMSGSIZE) }
         var address = sockaddr_in()
