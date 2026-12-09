@@ -91,7 +91,8 @@ extension CourseSession {
             case .normal: role = .normal
             }
 
-            game.players[id] = Participant(name: player.name, role: role, score: Int(player.score))
+            game.players[id] = Participant(name: player.name, role: role, score: Int(player.score),
+                                           growthCheat: player.hasGrowthCheat ? player.growthCheat : nil)
         }
 
         var occupied = Set<Cell>()

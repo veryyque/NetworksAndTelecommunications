@@ -88,6 +88,12 @@ final class LANHost {
         game.steer(direction, id: id, sequence: seq)
     }
 
+    func enableGrowth(for player: Int, now: UInt64) {
+        guard exit == nil, game.players[player] != nil, game.players[player]?.growthCheat != true else { return }
+        game.players[player]?.growthCheat = true
+        publish(now: now)
+    }
+
     func changeStatus(_ playing: Bool, now: UInt64) {
         guard exit == nil else { return }
         do {
@@ -195,6 +201,9 @@ final class LANHost {
         }
         switch type {
         case .ping:
+            acknowledge(message, endpoint: endpoint, id: peer)
+        case .enableGrowth:
+            enableGrowth(for: peer, now: now)
             acknowledge(message, endpoint: endpoint, id: peer)
         case let .steer(command):
             if game.players[peer]?.body.isEmpty == false {
@@ -425,6 +434,7 @@ final class LANHost {
             var player = Snakes_V2_GamePlayer()
             player.id = Int32(id)
             player.name = model.name
+            player.growthCheat = model.growthCheat ?? false
             player.score = Int32(model.score)
             switch model.role {
             case .master: player.role = .master

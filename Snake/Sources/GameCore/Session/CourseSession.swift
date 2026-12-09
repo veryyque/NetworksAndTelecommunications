@@ -164,6 +164,16 @@ final class CourseSession {
     }
 
     //смена направления змейки
+    func enableGrowth() {
+        queue.async { [self] in
+            if let host { host.enableGrowth(for: host.id, now: now); return }
+            guard let playerID, leaveSequence == nil,
+                  lastGame?.players[Int(playerID)]?.growthCheat == false else { return }
+            do { try send(.enableGrowth(.init())) }
+            catch { notify(.notice(error.localizedDescription)) }
+        }
+    }
+
     func steer(_ direction: Direction) {
         queue.async { [self] in
             if let host { host.steer(direction); return }

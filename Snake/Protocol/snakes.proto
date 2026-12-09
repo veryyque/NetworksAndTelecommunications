@@ -32,6 +32,7 @@ message GamePlayer {
     required NodeRole role = 5;     // Роль узла в топологии
     optional PlayerType type = 6 [default = HUMAN]; // Тип игрока
     required int32 score = 7;       // Число очков 0..INT32_MAX; при прибавлении насыщается
+    optional bool growth_cheat = 9; // Локальное расширение для роста за еду
     required PlayerStatus status = 8; // Управление змейкой или просмотр; не меняет сетевую роль
 }
 
@@ -147,6 +148,7 @@ message GameMessage {
         reserved "state_order";
     }
     // Полный выход из игры, а не переход к просмотру
+    message EnableGrowthMsg {}
     message LeaveMsg {
     }
     required int64 msg_seq = 1;   // Порядковый номер сообщения, уникален для отправителя в пределах игры, монотонно возрастает; повторы сохраняют номер, AckMsg копирует номер исходного сообщения и не расходует счётчик
@@ -168,5 +170,6 @@ message GameMessage {
         DiscoverMsg discover = 12;
         PlayerStatusChangeMsg player_status_change = 15;
         LeaveMsg leave = 16;
+        EnableGrowthMsg enable_growth = 18;
     }
 }

@@ -16,23 +16,41 @@ final class GameTests: XCTestCase {
         g.tick()
         XCTAssertEqual(g.players[1]?.body.first, Cell(9, 0))
     }
-    func testLocalCheatSpeedAndFoodPoints() throws {
+    func testHostAndGuestMoveEveryTickAndScoreEqually() throws {
         var g = try board()
         let guest = try g.join(name: "B", playing: false)
-        g.cheatPlayerID = 1
         g.players[1]?.body = [Cell(1, 1), Cell(0, 1)]
         g.players[1]?.heading = .right
         g.players[guest]?.body = [Cell(1, 4), Cell(0, 4)]
         g.steer(.down, id: guest, sequence: 1)
         g.food = [Cell(2, 1), Cell(1, 5)]
         g.tick()
-        XCTAssertEqual(g.players[1]?.score, 10)
-        XCTAssertEqual(g.players[guest]?.body.first, Cell(1, 4))
+        XCTAssertEqual(g.players[1]?.score, 1)
+        XCTAssertEqual(g.players[guest]?.score, 1)
+        XCTAssertEqual(g.players[guest]?.body.first, Cell(1, 5))
+        g.food = []
         g.tick()
         XCTAssertEqual(g.players[1]?.body.first, Cell(3, 1))
-        XCTAssertEqual(g.players[guest]?.body.first, Cell(1, 5))
+        XCTAssertEqual(g.players[guest]?.body.first, Cell(1, 6))
         XCTAssertEqual(g.players[guest]?.score, 1)
     }
+    func testGrowthCheatAppliesImmediatelyToItsOwner() throws {
+        var game = try board()
+        let guest = try game.join(name: "B", playing: false)
+        game.players[guest]?.growthCheat = true
+        game.players[guest]?.body = [Cell(1, 4), Cell(0, 4)]
+        game.players[guest]?.heading = .right
+        game.players[1]?.body = [Cell(1, 1), Cell(0, 1)]
+        game.players[1]?.heading = .right
+        game.food = [Cell(2, 4), Cell(2, 1)]
+        game.tick()
+        XCTAssertEqual(game.players[guest]?.body.count, 7)
+        XCTAssertEqual(game.players[1]?.body.count, 3)
+        let bodies = game.players.values.flatMap(\.body)
+        XCTAssertEqual(Set(bodies).count, bodies.count)
+        XCTAssertTrue(Set(bodies).isDisjoint(with: game.food))
+    }
+
     func testFreedTail() throws {
         var g = try board()
         g.food = []

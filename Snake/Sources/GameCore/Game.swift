@@ -17,7 +17,7 @@ enum GameRules {
     static let noSteerSequence: Int64 = -1
     static let initialScore = 0
     static let maxScore = Int(Int32.max)
-    static let cheatFoodPoints = 10
+    static let boostedFoodGrowth = 5
     static let foodPoints = 1
     static let collisionPoints = 1
 }
@@ -50,6 +50,7 @@ public struct Participant {
     public internal(set) var role: Role
     public internal(set) var score = GameRules.initialScore
     public internal(set) var body: [Cell] = []
+    var growthCheat: Bool? = false
     var heading = Direction.up
     var command: (Int64, Direction)?
     var latestSteer = GameRules.noSteerSequence
@@ -67,8 +68,6 @@ public struct Game {
     public internal(set) var players: [Int: Participant] = [:]
     public internal(set) var food = Set<Cell>()
     public internal(set) var nextID = GameRules.firstPlayerID
-    var cheatPlayerID: Int?
-    private var skipOpponentMove = false
     public var targetFood: Int { reserve + players.values.filter { !$0.body.isEmpty }.count }
     public init(name: String, width: Int, height: Int, reserve: Int, interval: Int) throws {
         guard GameRules.gameNameBytes.contains(name.utf8.count), GameRules.boardDimension.contains(width),
@@ -133,10 +132,6 @@ public struct Game {
         replenish()
     }
     public mutating func leave(_ id: Int) {
-        if cheatPlayerID == id {
-            cheatPlayerID = nil
-            skipOpponentMove = false
-        }
         players.removeValue(forKey: id)
         if !players.values.contains(where: { $0.role == .master }), let deputy = players.first(where: { $0.value.role == .deputy })?.key {
             players[deputy]?.role = .master
@@ -152,11 +147,24 @@ public struct Game {
         players[id]?.command = (sequence, d)
         players[id]?.latestSteer = sequence
     }
+    // Ищем непрерывный свободный путь длиной до четырёх клеток от хвоста.
+    private func tailExtension(from tail: Cell, count: Int, occupied: Set<Cell>) -> [Cell] {
+        guard count > 0 else { return [] }
+        var longest: [Cell] = []
+        for direction in Direction.allCases {
+            let next = offset(tail, direction.delta.x, direction.delta.y)
+            guard !occupied.contains(next) else { continue }
+            let path = [next] + tailExtension(from: next, count: count - 1, occupied: occupied.union([next]))
+            if path.count == count { return path }
+            if path.count > longest.count { longest = path }
+        }
+        return longest
+    }
+
     public mutating func tick() { //вызывается MASTER каждый ход
-        if cheatPlayerID != nil { skipOpponentMove.toggle() }
+        var boostedEaters: [Int] = []
         var eaten = Set<Cell>()
         for (id, var p) in players where !p.body.isEmpty {
-            if skipOpponentMove && id != cheatPlayerID { continue }
             p.heading = p.command?.1 ?? p.heading
             p.command = nil
             let d = p.heading.delta
@@ -164,8 +172,8 @@ public struct Game {
             let feeding = food.contains(head)
             if feeding {
                 eaten.insert(head)
-                let points = id == cheatPlayerID ? GameRules.cheatFoodPoints : GameRules.foodPoints
-                p.score = min(GameRules.maxScore, p.score + points)
+                if p.growthCheat == true { boostedEaters.append(id) }
+                p.score = min(GameRules.maxScore, p.score + GameRules.foodPoints)
             }
             if !feeding || p.body.count == GameRules.maxSnakeLength { p.body.removeLast() }
             p.body.insert(head, at: 0)
@@ -174,7 +182,6 @@ public struct Game {
         var dead = Set<Int>()
         let moved = players
         for (id, p) in moved {
-            if skipOpponentMove && id != cheatPlayerID { continue }
             guard let head = p.body.first else { continue }
             if p.body.dropFirst().contains(head) { dead.insert(id) }
             for (owner, other) in moved where owner != id && other.body.contains(head) {
@@ -185,6 +192,16 @@ public struct Game {
         }
         for id in dead { players[id]?.body = [] }
         food.subtract(eaten)
+        if !boostedEaters.isEmpty {
+            var occupied = Set(players.values.flatMap(\.body)).union(food)
+            for id in boostedEaters.sorted() {
+                guard let body = players[id]?.body, let tail = body.last else { continue }
+                let count = min(GameRules.boostedFoodGrowth - 1, GameRules.maxSnakeLength - body.count)
+                let extensionCells = tailExtension(from: tail, count: count, occupied: occupied)
+                players[id]?.body.append(contentsOf: extensionCells)
+                occupied.formUnion(extensionCells)
+            }
+        }
         replenish()
     }
 }

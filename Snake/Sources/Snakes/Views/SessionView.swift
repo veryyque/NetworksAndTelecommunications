@@ -273,6 +273,16 @@ struct SessionView: View {
                 Link("Открыть веб-наблюдатель", destination: Layout.observerURL)
             }
             Spacer()
+            let growth = game.players[model.ownID]?.growthCheat
+            Button {
+                model.enableGrowth()
+                focused = true
+            } label: {
+                Text(growth == true ? "Чит роста включён" : "Чит роста: +\(GameRules.boostedFoodGrowth) за яблоко")
+                    .frame(maxWidth: .infinity)
+            }
+            .disabled(growth != false)
+            .help(growth == nil ? "Ведущий этой игры не поддерживает чит роста" : "Действует только на вашу змейку")
             Button {
                 model.changeStatus(playing: watching)
                 focused = true
@@ -320,11 +330,6 @@ struct SessionView: View {
             }
             Text("При создании на сервере параметры поля выбирает сервер курса.")
                 .font(.caption).foregroundStyle(.secondary)
-            Button("Играть с читами") {
-                showCreate = false
-                model.createLocalGame(withCheats: true)
-            }
-            .help("Локальная игра: +\(GameRules.cheatFoodPoints) за еду для создателя, соперники ходят через раз")
             HStack {
                 Button("Отмена") { showCreate = false }.keyboardShortcut(.cancelAction)
                 Spacer()

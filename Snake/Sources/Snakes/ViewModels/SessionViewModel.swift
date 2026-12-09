@@ -49,12 +49,11 @@ final class SessionViewModel: ObservableObject {
         leave()
     }
 
-    func createLocalGame(withCheats: Bool = false) {
+    func createLocalGame() {
         guard game == nil, course == nil else { return }
         do {
             var local = try Game(name: title, width: width, height: height, reserve: reserve, interval: interval)
-            let id = try local.join(name: player, playing: true)
-            if withCheats { local.cheatPlayerID = id }
+            _ = try local.join(name: player, playing: true)
             pendingGame = title
             let session = CourseSession(gameName: title, playerName: player, catalog: catalog) { [weak self] event in
                 DispatchQueue.main.async { [weak self] in self?.receive(event) }
@@ -88,6 +87,8 @@ final class SessionViewModel: ObservableObject {
         guard game?.players[ownID]?.body.isEmpty == false else { return }
         course?.steer(direction)
     }
+
+    func enableGrowth() { course?.enableGrowth() }
 
     func changeStatus(playing: Bool) { course?.changeStatus(playing: playing) }
 
