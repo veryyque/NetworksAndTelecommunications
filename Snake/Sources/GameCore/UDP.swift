@@ -3,9 +3,7 @@ import Foundation
 
 private enum UDPSettings {
     static let automaticPort: UInt16 = 0
-    static let loopbackAddress = "127.0.0.1"
-    static let datagramSize = 1...1200
-    static let receiveBufferSize = datagramSize.upperBound + 1
+    static let receiveBufferSize = Envelope.datagramSize.upperBound + 1
     static let maxPacketsPerRead = 64
     static let noFlags: Int32 = 0
 }
@@ -28,6 +26,7 @@ private func withAddress<T>(_ address: inout sockaddr_in, _ body: (UnsafeMutable
 private func socketError() -> POSIXError { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
 
 public final class UDPTransport {
+    static let loopbackAddress = "127.0.0.1"
     public static let group = Endpoint(address: "239.192.0.4", port: 9193)
     private let gameSocket: Int32
     private let gamePort: UInt16
@@ -115,7 +114,7 @@ public final class UDPTransport {
                 var length = socklen_t(MemoryLayout<sockaddr_in>.size)
                 let count = withAddress(&peer) { recvfrom(fd, &buffer, UDPSettings.receiveBufferSize, UDPSettings.noFlags, $0, &length) }
                 if count < 0 { break }
-                guard UDPSettings.datagramSize.contains(count) else { continue }
+                guard Envelope.datagramSize.contains(count) else { continue }
                 var ip = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
                 guard inet_ntop(AF_INET, &peer.sin_addr, &ip, socklen_t(ip.count)) != nil else { continue }
                 let data = Data(buffer.prefix(count))
@@ -133,13 +132,13 @@ public final class UDPTransport {
     }
 
     func catalogueEndpoint(for endpoint: Endpoint) -> Endpoint {
-        isLocalAddress(endpoint.address) ? Endpoint(address: UDPSettings.loopbackAddress, port: endpoint.port) : endpoint
+        isLocalAddress(endpoint.address) ? Endpoint(address: Self.loopbackAddress, port: endpoint.port) : endpoint
     }
 
     private func isLocalAddress(_ address: String) -> Bool {
         var parsed = in_addr()
         guard inet_pton(AF_INET, address, &parsed) == 1 else { return false }
-        return address == UDPSettings.loopbackAddress || interfaces.contains { $0.s_addr == parsed.s_addr }
+        return address == Self.loopbackAddress || interfaces.contains { $0.s_addr == parsed.s_addr }
     }
 
     func matchesLocalEndpoint(_ endpoint: Endpoint) -> Bool { //полученные порт + локал айпи совпали с сокетом
@@ -170,7 +169,7 @@ public final class UDPTransport {
     }
 
     public func send(_ data: Data, to peer: Endpoint) throws {
-        guard UDPSettings.datagramSize.contains(data.count) else { throw POSIXError(.EMSGSIZE) }
+        guard Envelope.datagramSize.contains(data.count) else { throw POSIXError(.EMSGSIZE) }
         var address = sockaddr_in()
         address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         address.sin_family = sa_family_t(AF_INET)

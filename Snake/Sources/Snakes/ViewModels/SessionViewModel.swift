@@ -1,21 +1,30 @@
 import Combine
 import Foundation
 
+private enum Defaults {
+    static let player = "Игрок"
+    static let title = "Змейки"
+    static let width = 20
+    static let height = 15
+    static let reserve = 2
+    static let interval = 300
+}
+
 @MainActor
 final class SessionViewModel: ObservableObject {
     @Published private(set) var game: Game?
     @Published private(set) var games: [DiscoveredGame] = []
     @Published private(set) var serverAvailable = false
     @Published private(set) var isNetworkSession = false
-    @Published private(set) var ownID = 1
+    @Published private(set) var ownID = GameRules.firstPlayerID
     @Published private(set) var pendingGame = ""
     @Published private(set) var selectedGame: DiscoveredGame?
-    @Published var player = "Игрок"
-    @Published var title = "Змейки"
-    @Published var width = 20
-    @Published var height = 15
-    @Published var reserve = 2
-    @Published var interval = 300
+    @Published var player = Defaults.player
+    @Published var title = Defaults.title
+    @Published var width = Defaults.width
+    @Published var height = Defaults.height
+    @Published var reserve = Defaults.reserve
+    @Published var interval = Defaults.interval
     @Published var message = ""
 
     private var course: CourseSession?
@@ -60,8 +69,8 @@ final class SessionViewModel: ObservableObject {
 
     func connect(name: String, playing: Bool, discovered: DiscoveredGame? = nil) {
         guard game == nil, course == nil else { return }
-        guard (1...24).contains(player.utf8.count), (1...32).contains(name.utf8.count) else {
-            message = "Имя игрока должно занимать 1–24 байта, название игры — 1–32 байта"
+        guard GameRules.playerNameBytes.contains(player.utf8.count), GameRules.gameNameBytes.contains(name.utf8.count) else {
+            message = "Имя игрока должно занимать \(GameRules.playerNameBytes.lowerBound)–\(GameRules.playerNameBytes.upperBound) байта, название игры — \(GameRules.gameNameBytes.lowerBound)–\(GameRules.gameNameBytes.upperBound) байта"
             return
         }
         pendingGame = name
@@ -96,7 +105,7 @@ final class SessionViewModel: ObservableObject {
             course = nil
             catalog?.useSession(nil)
             isNetworkSession = false
-            ownID = 1
+            ownID = GameRules.firstPlayerID
             pendingGame = ""
             selectedGame = nil
             message = text

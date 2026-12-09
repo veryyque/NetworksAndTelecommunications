@@ -1,5 +1,28 @@
 import SwiftUI
 
+private enum Layout {
+    static let boardMargin = 23.0
+    static let observerURL = URL(string: "https://snakes.ippolitov.me/")!
+    static let sidebarWidth: CGFloat = 232
+    static let inspectorWidth: CGFloat = 285
+    static let minimumWidth: CGFloat = 980
+    static let minimumHeight: CGFloat = 620
+    static let creationFormWidth: CGFloat = 490
+    static let scoreColumnWidth: CGFloat = 42
+    static let roleColumnWidth: CGFloat = 52
+    static let statusColumnWidth: CGFloat = 50
+    static let intervalStepMs = 50
+    static let minCellForEveryLabel: CGFloat = 14
+    static let labelStride = 5
+    static let axisFontSize: CGFloat = 10
+    static let axisLabelOffset: CGFloat = 11
+    static let foodInset: CGFloat = 0.28
+    static let snakeInset: CGFloat = 0.045
+    static let headCornerRadius: CGFloat = 0.24
+    static let eyeRadius: CGFloat = 0.08
+    static let eyeDiameter: CGFloat = 0.16
+}
+
 @MainActor
 struct SessionView: View {
     @StateObject private var model = SessionViewModel()
@@ -10,12 +33,12 @@ struct SessionView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            sidebar.frame(width: 232)
+            sidebar.frame(width: Layout.sidebarWidth)
             Divider()
             if let game = model.game {
                 playArea(game)
                 Divider()
-                inspector(game).frame(width: 285)
+                inspector(game).frame(width: Layout.inspectorWidth)
             } else {
                 Group {
                     if model.isNetworkSession {
@@ -35,10 +58,10 @@ struct SessionView: View {
                     Text("Появятся после подключения").foregroundStyle(.secondary)
                     Spacer()
                 }
-                .padding(18).frame(width: 285, alignment: .topLeading)
+                .padding(18).frame(width: Layout.inspectorWidth, alignment: .topLeading)
             }
         }
-        .frame(minWidth: 980, minHeight: 620)
+        .frame(minWidth: Layout.minimumWidth, minHeight: Layout.minimumHeight)
         .background(Color(nsColor: .windowBackgroundColor))
         .sheet(isPresented: $showCreate) { creationForm }
         .alert("Змейка по сети", isPresented: Binding(
@@ -108,7 +131,7 @@ struct SessionView: View {
                 Spacer(minLength: 4)
                 Text(source).font(.caption2).foregroundStyle(.secondary)
             }
-            Text("\(people)/6 участников  ·  \(snakes)/4 змейки").font(.callout).foregroundStyle(.secondary)
+            Text("\(people)/\(GameRules.maxParticipants) участников  ·  \(snakes)/\(GameRules.maxSnakes) змейки").font(.callout).foregroundStyle(.secondary)
             if selected {
                 Text("Текущая игра").font(.callout.bold()).foregroundStyle(.white)
                     .frame(maxWidth: .infinity).padding(7)
@@ -116,9 +139,9 @@ struct SessionView: View {
             } else {
                 HStack {
                     Button("Играть") { model.connect(name: name, playing: true, discovered: discovered) }
-                        .buttonStyle(.borderedProminent).disabled(!canJoin || people >= 6)
+                        .buttonStyle(.borderedProminent).disabled(!canJoin || people >= GameRules.maxParticipants)
                     Button("Смотреть") { model.connect(name: name, playing: false, discovered: discovered) }
-                        .buttonStyle(.bordered).disabled(people >= 6)
+                        .buttonStyle(.bordered).disabled(people >= GameRules.maxParticipants)
                 }
                 .disabled(model.game != nil || model.isNetworkSession)
             }
@@ -164,7 +187,7 @@ struct SessionView: View {
 
     private func board(_ game: Game) -> some View {
         Canvas { context, size in
-            let margin = 23.0
+            let margin = Layout.boardMargin
             let scale = min((size.width - margin) / Double(game.width),
                 (size.height - margin) / Double(game.height))
             guard scale > 0 else { return }
@@ -178,18 +201,18 @@ struct SessionView: View {
                 let edge = x + Double(column) * scale
                 grid.move(to: CGPoint(x: edge, y: y))
                 grid.addLine(to: CGPoint(x: edge, y: y + height))
-                if column < game.width, scale >= 14 || column.isMultiple(of: 5) {
-                    context.draw(Text("\(column + 1)").font(.system(size: 10)).foregroundStyle(.secondary),
-                        at: CGPoint(x: edge + scale / 2, y: y - 11))
+                if column < game.width, scale >= Layout.minCellForEveryLabel || column.isMultiple(of: Layout.labelStride) {
+                    context.draw(Text("\(column + 1)").font(.system(size: Layout.axisFontSize)).foregroundStyle(.secondary),
+                        at: CGPoint(x: edge + scale / 2, y: y - Layout.axisLabelOffset))
                 }
             }
             for row in 0...game.height {
                 let edge = y + Double(row) * scale
                 grid.move(to: CGPoint(x: x, y: edge))
                 grid.addLine(to: CGPoint(x: x + width, y: edge))
-                if row < game.height, scale >= 14 || row.isMultiple(of: 5) {
-                    context.draw(Text("\(row + 1)").font(.system(size: 10)).foregroundStyle(.secondary),
-                        at: CGPoint(x: x - 11, y: edge + scale / 2))
+                if row < game.height, scale >= Layout.minCellForEveryLabel || row.isMultiple(of: Layout.labelStride) {
+                    context.draw(Text("\(row + 1)").font(.system(size: Layout.axisFontSize)).foregroundStyle(.secondary),
+                        at: CGPoint(x: x - Layout.axisLabelOffset, y: edge + scale / 2))
                 }
             }
             context.stroke(grid, with: .color(.white.opacity(0.13)), lineWidth: 0.5)
@@ -197,16 +220,16 @@ struct SessionView: View {
                 CGRect(x: x + Double(cell.x) * scale, y: y + Double(cell.y) * scale, width: scale, height: scale)
             }
             for food in game.food {
-                context.fill(Path(ellipseIn: rect(food).insetBy(dx: scale * 0.28, dy: scale * 0.28)), with: .color(.red))
+                context.fill(Path(ellipseIn: rect(food).insetBy(dx: scale * Layout.foodInset, dy: scale * Layout.foodInset)), with: .color(.red))
             }
             for (id, player) in game.players {
                 for (index, cell) in player.body.enumerated() {
-                    let inset = rect(cell).insetBy(dx: scale * 0.045, dy: scale * 0.045)
-                    context.fill(Path(roundedRect: inset, cornerRadius: index == 0 ? scale * 0.24 : 0),
+                    let inset = rect(cell).insetBy(dx: scale * Layout.snakeInset, dy: scale * Layout.snakeInset)
+                    context.fill(Path(roundedRect: inset, cornerRadius: index == 0 ? scale * Layout.headCornerRadius : 0),
                         with: .color(color(id)))
                     if index == 0 {
-                        let eye = CGRect(x: inset.midX - scale * 0.08, y: inset.midY - scale * 0.08,
-                            width: scale * 0.16, height: scale * 0.16)
+                        let eye = CGRect(x: inset.midX - scale * Layout.eyeRadius, y: inset.midY - scale * Layout.eyeRadius,
+                            width: scale * Layout.eyeDiameter, height: scale * Layout.eyeDiameter)
                         context.fill(Path(ellipseIn: eye), with: .color(.black))
                     }
                 }
@@ -219,7 +242,7 @@ struct SessionView: View {
         let watching = game.players[model.ownID]?.body.isEmpty ?? true
         let snakes = playingCount(game)
         return VStack(alignment: .leading, spacing: 16) {
-            Text("Участники · \(game.players.count)/6").font(.title2.bold())
+            Text("Участники · \(game.players.count)/\(GameRules.maxParticipants)").font(.title2.bold())
             VStack(spacing: 0) {
                 playerRow(name: "Имя", score: "Очки", role: "Роль", status: "Статус")
                     .fontWeight(.semibold).background(Color.secondary.opacity(0.10))
@@ -237,7 +260,7 @@ struct SessionView: View {
             .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.secondary.opacity(0.2)))
             GroupBox("Параметры игры") {
                 VStack(alignment: .leading, spacing: 10) {
-                    LabeledContent("Змейки", value: "\(snakes)/4")
+                    LabeledContent("Змейки", value: "\(snakes)/\(GameRules.maxSnakes)")
                     LabeledContent("Запас еды", value: String(game.reserve))
                     LabeledContent("Цель еды", value: "\(game.reserve) + \(snakes) = \(game.targetFood)")
                     LabeledContent("Еды на поле", value: String(game.food.count))
@@ -247,7 +270,7 @@ struct SessionView: View {
             }
             if game.players[model.ownID]?.role != .master,
                 model.isNetworkSession, model.selectedGame?.isCourseServer != false {
-                Link("Открыть веб-наблюдатель", destination: URL(string: "https://snakes.ippolitov.me/")!)
+                Link("Открыть веб-наблюдатель", destination: Layout.observerURL)
             }
             Spacer()
             Button {
@@ -256,7 +279,7 @@ struct SessionView: View {
             } label: {
                 Text(watching ? "Вернуться в игру" : "Смотреть").frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent).controlSize(.large).disabled(watching && snakes >= 4)
+            .buttonStyle(.borderedProminent).controlSize(.large).disabled(watching && snakes >= GameRules.maxSnakes)
             Button(role: .destructive) {
                 model.leave()
             } label: {
@@ -277,9 +300,9 @@ struct SessionView: View {
                 Text(name).lineLimit(1).help(name)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Text(score).monospacedDigit().frame(width: 42)
-            Text(role).frame(width: 52)
-            Text(status).foregroundStyle(status == "Играет" ? Color.green : .secondary).frame(width: 50)
+            Text(score).monospacedDigit().frame(width: Layout.scoreColumnWidth)
+            Text(role).frame(width: Layout.roleColumnWidth)
+            Text(status).foregroundStyle(status == "Играет" ? Color.green : .secondary).frame(width: Layout.statusColumnWidth)
         }
         .font(.caption).padding(8)
     }
@@ -290,10 +313,10 @@ struct SessionView: View {
             Form {
                 TextField("Имя игрока", text: $model.player)
                 TextField("Название игры", text: $model.title)
-                Stepper("Ширина \(model.width)", value: $model.width, in: 10...100)
-                Stepper("Высота \(model.height)", value: $model.height, in: 10...100)
-                Stepper("Запас еды \(model.reserve)", value: $model.reserve, in: 0...10)
-                Stepper("Интервал \(model.interval) мс", value: $model.interval, in: 100...3000, step: 50)
+                Stepper("Ширина \(model.width)", value: $model.width, in: GameRules.boardDimension)
+                Stepper("Высота \(model.height)", value: $model.height, in: GameRules.boardDimension)
+                Stepper("Запас еды \(model.reserve)", value: $model.reserve, in: GameRules.foodReserve)
+                Stepper("Интервал \(model.interval) мс", value: $model.interval, in: GameRules.turnIntervalMs, step: Layout.intervalStepMs)
             }
             Text("При создании на сервере параметры поля выбирает сервер курса.")
                 .font(.caption).foregroundStyle(.secondary)
@@ -301,7 +324,7 @@ struct SessionView: View {
                 showCreate = false
                 model.createLocalGame(withCheats: true)
             }
-            .help("Локальная игра: +10 за еду для создателя, соперники ходят через раз")
+            .help("Локальная игра: +\(GameRules.cheatFoodPoints) за еду для создателя, соперники ходят через раз")
             HStack {
                 Button("Отмена") { showCreate = false }.keyboardShortcut(.cancelAction)
                 Spacer()
@@ -316,12 +339,12 @@ struct SessionView: View {
                 .buttonStyle(.borderedProminent)
             }
         }
-        .padding(22).frame(width: 490)
+        .padding(22).frame(width: Layout.creationFormWidth)
     }
 
     private func playingCount(_ game: Game) -> Int {
         game.players.values.filter { !$0.body.isEmpty }.count
     }
 
-    private func color(_ id: Int) -> Color { colors[(id - 1) % colors.count] }
+    private func color(_ id: Int) -> Color { colors[(id - GameRules.firstPlayerID) % colors.count] }
 }

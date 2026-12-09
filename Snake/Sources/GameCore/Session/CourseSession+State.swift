@@ -1,24 +1,15 @@
 import Foundation
 
 private enum Constants {
-    static let boardDimension = 10...100
-    static let foodReserve = 0...10
-    static let turnIntervalMs = 100...3000
     static let validPeerPorts: ClosedRange<Int32> = 1...Int32(UInt16.max)
-    static let loopbackAddress = "127.0.0.1"
     static let ipv4Octets = 4
-    static let maxParticipants = 6
-    static let maxSnakes = 4
-    static let playerNameBytes = 1...24
-    static let minSnakeLength = 2
-    static let maxSnakeLength = 32
 }
 
 extension CourseSession {
 
     static func validConfig(_ config: Snakes_V2_GameConfig) -> Bool {
-        Constants.boardDimension.contains(Int(config.width)) && Constants.boardDimension.contains(Int(config.height))
-            && Constants.foodReserve.contains(Int(config.foodStatic)) && Constants.turnIntervalMs.contains(Int(config.stateDelayMs))
+        GameRules.boardDimension.contains(Int(config.width)) && GameRules.boardDimension.contains(Int(config.height))
+            && GameRules.foodReserve.contains(Int(config.foodStatic)) && GameRules.turnIntervalMs.contains(Int(config.stateDelayMs))
     }
 
     func publish() {
@@ -46,7 +37,7 @@ extension CourseSession {
                       Self.validIPv4(player.ipAddress) else { return }
                 //loopback в снимке указывает на компьютер отправившего его ведущего.
                 var address = player.ipAddress
-                if address == Constants.loopbackAddress, let server {
+                if address == UDPTransport.loopbackAddress, let server {
                     address = server.address
                 }
                 newAddresses[id] = Endpoint(address: address, port: UInt16(player.port))
@@ -71,8 +62,8 @@ extension CourseSession {
 
     //преобразование protobuf в Game
     func makeGame(config: Snakes_V2_GameConfig, state: Snakes_V2_GameState) -> Game? {
-        guard (1...Constants.maxParticipants).contains(state.players.players.count), state.snakes.count <= Constants.maxSnakes,
-              state.foods.count <= Int(config.foodStatic) + Constants.maxSnakes,
+        guard (1...GameRules.maxParticipants).contains(state.players.players.count), state.snakes.count <= GameRules.maxSnakes,
+              state.foods.count <= Int(config.foodStatic) + GameRules.maxSnakes,
               var game = try? Game(name: gameName, width: Int(config.width), height: Int(config.height),
                                    reserve: Int(config.foodStatic), interval: Int(config.stateDelayMs))
         else { return nil }
@@ -90,7 +81,7 @@ extension CourseSession {
             let id = Int(player.id)
 
             guard id > 0, state.nextPlayerID > player.id, player.score >= 0,
-                  Constants.playerNameBytes.contains(player.name.utf8.count), game.players[id] == nil else { return nil }
+                  GameRules.playerNameBytes.contains(player.name.utf8.count), game.players[id] == nil else { return nil }
 
             let role: Role
 
@@ -108,7 +99,7 @@ extension CourseSession {
         for snake in state.snakes {
             let id = Int(snake.playerID)
 
-            guard (Constants.minSnakeLength...Constants.maxSnakeLength).contains(snake.points.count), let head = cell(snake.points[0]),
+            guard (GameRules.minSnakeLength...GameRules.maxSnakeLength).contains(snake.points.count), let head = cell(snake.points[0]),
                   var player = game.players[id], player.body.isEmpty, occupied.insert(head).inserted
             else { return nil }
 
@@ -119,7 +110,7 @@ extension CourseSession {
             for point in snake.points.dropFirst() {
                 let x = Int(point.x), y = Int(point.y)
 
-                guard (x == 0) != (y == 0), player.body.count + abs(x) + abs(y) <= Constants.maxSnakeLength else { return nil }
+                guard (x == 0) != (y == 0), player.body.count + abs(x) + abs(y) <= GameRules.maxSnakeLength else { return nil }
 
                 for _ in 0..<(abs(x) + abs(y)) {
                     tail = game.offset(tail, x.signum(), y.signum())

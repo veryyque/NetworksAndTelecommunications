@@ -3,11 +3,7 @@ import Foundation
 private enum Constants {
     static let catalogPollSeconds = 1
     static let localProbeLifetime: Duration = .seconds(1)
-    static let announcementLifetime: Duration = .seconds(3)
-    static let protocolVersion: UInt32 = 2
-    static let loopbackAddress = "127.0.0.1"
     static let maxLocalProbes = 128
-    static let gameNameBytes = 1...32
 }
 
 struct DiscoveredGame: Identifiable {
@@ -103,7 +99,7 @@ final class CourseCatalog {
         let now = ContinuousClock.now
 
         localProbes = localProbes.filter { now - $0.value < Constants.localProbeLifetime }
-        confirmedLocal = confirmedLocal.filter { now - $0.value < Constants.announcementLifetime }
+        confirmedLocal = confirmedLocal.filter { now - $0.value < DiscoveryTiming.announcementLifetime }
 
         publish(at: now)
 
@@ -127,7 +123,7 @@ final class CourseCatalog {
     //отправка запроса какие игры есть
     private func discover(at endpoint: Endpoint) {
         var request = Snakes_V2_GameMessage()
-        request.protocolVersion = Constants.protocolVersion
+        request.protocolVersion = Envelope.protocolVersion
         sequence += 1
         request.msgSeq = sequence
         request.discover = .init()
@@ -151,7 +147,7 @@ final class CourseCatalog {
         } else if !multicast {
             localProbes.removeValue(forKey: endpoint)
             confirmedLocal[endpoint] = now
-        } else if endpoint.address == Constants.loopbackAddress, !ownGame, confirmedLocal[endpoint] == nil {
+        } else if endpoint.address == UDPTransport.loopbackAddress, !ownGame, confirmedLocal[endpoint] == nil {
             // A proxy may loop our multicast back with a different source port.
             // Only add that local port if the real listener answers a unicast Discover.
             if localProbes[endpoint] == nil, localProbes.count < Constants.maxLocalProbes {
@@ -159,11 +155,11 @@ final class CourseCatalog {
                 discover(at: endpoint)
             }
             return
-        } else if endpoint.address == Constants.loopbackAddress, !ownGame {
+        } else if endpoint.address == UDPTransport.loopbackAddress, !ownGame {
             confirmedLocal[endpoint] = now
         }
 
-        for game in announcement.games where Constants.gameNameBytes.contains(game.gameName.utf8.count) {
+        for game in announcement.games where GameRules.gameNameBytes.contains(game.gameName.utf8.count) {
             let key = DiscoveredGame.ID(game: game.gameName, master: endpoint)
             if ownGame { ownGameKey = key }
             entries.observe(game, key: key, at: now)
@@ -184,6 +180,6 @@ final class CourseCatalog {
             return ($0.id.master.address, $0.id.master.port) < ($1.id.master.address, $1.id.master.port)
         }
 
-        update(games, lastReply.map { now - $0 < Constants.announcementLifetime } ?? false)
+        update(games, lastReply.map { now - $0 < DiscoveryTiming.announcementLifetime } ?? false)
     }
 }

@@ -1,6 +1,6 @@
 import Foundation
 
-private enum GameRules {
+enum GameRules {
     static let gameNameBytes = 1...32
     static let playerNameBytes = 1...24
     static let boardDimension = 10...100

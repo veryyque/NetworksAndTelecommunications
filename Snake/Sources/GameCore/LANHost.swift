@@ -7,13 +7,9 @@ private enum Constants {
     static let announcementMs: UInt64 = 1000
     static let retryMs: UInt64 = 100
     static let pingMs: UInt64 = 100
-    static let playerNameBytes = 1...24
     static let maxReplyEndpoints = 128
-    static let protocolVersion: UInt32 = 2
-    static let replyWindowSize: Int64 = 1024
     static let maxPendingPackets = 64
     static let errorTimeoutMs: UInt64 = 1000
-    static let maxParticipants = 6
 }
 
 //управление игрой со стороны МАСТЕРА
@@ -231,7 +227,7 @@ final class LANHost {
     }
 
     private func joinPlayer(_ join: Wire.JoinMsg, request: Wire, endpoint: Endpoint, now: UInt64) {
-        guard Constants.playerNameBytes.contains(join.playerName.utf8.count) else { return }
+        guard GameRules.playerNameBytes.contains(join.playerName.utf8.count) else { return }
         if let existing = peers.first(where: { $0.value.endpoint == endpoint })?.key {
             peers[existing]?.received = now
             acknowledge(request, endpoint: endpoint, id: existing)
@@ -303,7 +299,7 @@ final class LANHost {
 
     private func packet(_ type: Wire.OneOf_Type, sequence: Int64, peer: Int?) -> Wire {
         var message = Wire()
-        message.protocolVersion = Constants.protocolVersion
+        message.protocolVersion = Envelope.protocolVersion
         message.msgSeq = sequence
         message.type = type
         if case .announcement = type { return message }
@@ -317,13 +313,13 @@ final class LANHost {
     private func send(_ type: Wire.OneOf_Type, to peer: Int, now: UInt64) -> Int64? {
         guard let endpoint = peers[peer]?.endpoint, let seq = nextSequence() else { return nil }
         var message = packet(type, sequence: seq, peer: peer)
-        if case var .state(snapshot) = type, endpoint.address != "127.0.0.1",
-           snapshot.state.players.players.contains(where: { $0.ipAddress == "127.0.0.1" }) {
+        if case var .state(snapshot) = type, endpoint.address != UDPTransport.loopbackAddress,
+           snapshot.state.players.players.contains(where: { $0.ipAddress == UDPTransport.loopbackAddress }) {
             if peers[peer]?.snapshotSourceIP == nil {
                 peers[peer]?.snapshotSourceIP = transport.sourceAddress(toward: endpoint)
             }
             if let address = peers[peer]?.snapshotSourceIP {
-                for index in snapshot.state.players.players.indices where snapshot.state.players.players[index].ipAddress == "127.0.0.1" {
+                for index in snapshot.state.players.players.indices where snapshot.state.players.players[index].ipAddress == UDPTransport.loopbackAddress {
                     snapshot.state.players.players[index].ipAddress = address
                 }
                 message.type = .state(snapshot)
@@ -331,7 +327,7 @@ final class LANHost {
         }
         guard let bytes = encode(message) else { return nil }
         var pending = peers[peer]?.pending ?? [:]
-        pending = pending.filter { seq - $0.key < Constants.replyWindowSize }
+        pending = pending.filter { seq - $0.key < ReplyWindow.windowSize }
     
         switch type {
         case .state:
@@ -410,7 +406,7 @@ final class LANHost {
         announcement.config = config
         announcement.players = players()
         var probe = Participant(name: "", role: .normal)
-        announcement.canJoin = game.players.count < Constants.maxParticipants && game.nextID < Int32.max
+        announcement.canJoin = game.players.count < GameRules.maxParticipants && game.nextID < Int32.max
             && (try? game.spawn(&probe)) != nil
         var payload = Wire.AnnouncementMsg()
         payload.games = [announcement]

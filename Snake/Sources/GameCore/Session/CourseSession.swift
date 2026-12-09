@@ -5,7 +5,6 @@ private enum Constants {
     static let joinTimeoutSeconds: UInt64 = 5
     static let noStateOrder: Int32 = -1
     static let nanosecondsPerMillisecond: UInt64 = 1_000_000
-    static let firstPlayerID = 1
     static let joinTimeoutMs = joinTimeoutSeconds * 1000
     static let tickIntervalMs = 25
     static let serverHost = "snakes.ippolitov.me"
@@ -112,7 +111,7 @@ final class CourseSession {
         queue.async { [self] in
             do {
                 try openTransport()
-                becomeHost(game, id: Constants.firstPlayerID)
+                becomeHost(game, id: GameRules.firstPlayerID)
                 startTimer()
             } catch { finish(error.localizedDescription) }
         }

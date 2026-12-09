@@ -1,9 +1,7 @@
 import Foundation
 
 private enum Constants {
-    static let replyWindowSize: Int64 = 1024
     static let maxPendingPackets = 64
-    static let protocolVersion: UInt32 = 2
     static let leaveTimeoutMs: UInt64 = 1000
     static let noStateOrder: Int32 = -1
     static let validPeerPorts: ClosedRange<Int32> = 1...Int32(UInt16.max)
@@ -17,12 +15,12 @@ extension CourseSession {
             throw Failure("Соединение закрыто")
         }
 
-        if reliable { requests = requests.filter { sequence - $0.key < (Constants.replyWindowSize - 1) } } //удаляю старые запросы
+        if reliable { requests = requests.filter { sequence - $0.key < (ReplyWindow.windowSize - 1) } } //удаляю старые запросы
         if reliable, requests.count >= Constants.maxPendingPackets { throw Failure("Сервер не подтвердил предыдущие запросы") }
         if ack == nil { sequence += 1 }
 
         var message = Wire()
-        message.protocolVersion = Constants.protocolVersion
+        message.protocolVersion = Envelope.protocolVersion
         message.msgSeq = ack ?? sequence
         message.type = type
 
@@ -242,7 +240,7 @@ extension CourseSession {
     //создаю сообщ ACK
     private func acknowledgement(for message: Wire) -> Data? {
         var ack = Wire()
-        ack.protocolVersion = Constants.protocolVersion
+        ack.protocolVersion = Envelope.protocolVersion
         ack.msgSeq = message.msgSeq
         ack.gameName = gameName
         ack.senderID = message.receiverID
