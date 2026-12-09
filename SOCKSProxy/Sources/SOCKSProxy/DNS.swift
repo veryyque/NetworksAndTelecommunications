@@ -182,6 +182,9 @@ struct DNS {
                             guard aliasCursor == dataEnd else {
                                 throw ProxyError("Некорректная длина CNAME")
                             }
+                            if let previous = aliases[ownerName], previous != aliasName {
+                                return nil
+                            }
                             aliases[ownerName] = aliasName
                         }
                     }

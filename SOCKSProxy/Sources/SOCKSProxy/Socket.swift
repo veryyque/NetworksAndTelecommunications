@@ -4,10 +4,15 @@ import SystemConfiguration
 
 struct ProxyError: Error, CustomStringConvertible {
     let description: String
-    init(_ description: String) { self.description = description }
+    let errorNumber: Int32?
+    init(_ description: String, errorNumber: Int32? = nil) {
+        self.description = description
+        self.errorNumber = errorNumber
+    }
 }
 func systemError(_ operation: String) -> ProxyError {
-    ProxyError("\(operation): \(String(cString: strerror(errno)))")
+    let errorNumber = errno
+    return ProxyError("\(operation): \(String(cString: strerror(errorNumber)))", errorNumber: errorNumber)
 }
 private let nanosecondsPerSecond = 1000000000.0
 

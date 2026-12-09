@@ -18,8 +18,6 @@ final class Connection {
     var addresses: [[UInt8]] = []
     var nextAddress = 0
     var connectEnd = 0.0
-    var clientResumeAt = 0.0
-    var remoteResumeAt = 0.0
     init(_ id: Int, _ client: Int32) { self.id = id; self.client = client }
     deinit { close(client); if remote >= 0 { close(remote) } }
 }
@@ -52,19 +50,23 @@ final class Proxy {
     private let maxAcceptsPerEvent = 64
     private let maxDNSReadsPerEvent = 64
     private let maxIOOperationsPerEvent = 4
-    private let millisecondsPerSecond = 1000.0
     private let dnsSendRetryDelay = 0.2
     private let dnsQueueTimeout = 6.0
     private var dnsBuffer = [UInt8](repeating: 0, count: 65535)
     private var waitingDNS = Set<UInt16>()
     private var dnsIDs: [UInt16] = []
-    private let hupRetryDelay = 0.05
-
-    // Список poll меняется только для затронутых сокетов.
-    private var polls: [pollfd] = []
-    private var owners: [(id: Int, client: Bool)] = []
-    private var positions: [Int32: Int] = [:]
-    private var ready: [(fd: Int32, events: Int16, returned: Int16, id: Int, client: Bool)] = []
+    private struct Watch {
+        let token: UInt64
+        let id: Int
+        let client: Bool
+        let read: Bool
+        let write: Bool
+    }
+    private let eventQueue: Int32
+    private var watches: [Int32: Watch] = [:]
+    private var nextWatchToken: UInt64 = 0
+    private var watchError: ProxyError?
+    private var ready = [kevent64_s](repeating: kevent64_s(), count: 256)
 
     private var nextTimer = Double.infinity
     private var clientIDs: [Int] = []
@@ -77,23 +79,26 @@ final class Proxy {
             var yes: Int32 = 1
             _ = setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
             var local = try address(listenAddress, port)
-            guard withAddress(&local, { bind(listener, $0, $1) }) == 0, listen(listener, listenBacklog) == 0 else { throw systemError("listen/bind") }
+            guard withAddress(&local, { [listener] in bind(listener, $0, $1) }) == 0, listen(listener, listenBacklog) == 0 else { throw systemError("listen/bind") }
             var dns = try address(dnsIP, dnsPort)
-            guard withAddress(&dns, { connect(resolver, $0, $1) }) == 0 else { throw systemError("DNS connect") }
+            guard withAddress(&dns, { [resolver] in connect(resolver, $0, $1) }) == 0 else { throw systemError("DNS connect") }
+            eventQueue = kqueue()
+            guard eventQueue >= 0 else { throw systemError("kqueue") }
+            _ = fcntl(eventQueue, F_SETFD, FD_CLOEXEC)
         } catch { close(listener); close(resolver); throw error }
     }
-    deinit { close(listener); close(resolver) }
+    deinit { close(eventQueue); close(listener); close(resolver) }
 
     func remove(_ c: Connection) {
         if let id = c.dnsID { removeDNS(id); c.dnsID = nil }
-        watch(c.client, 0)
-        if c.remote >= 0 { watch(c.remote, 0) }
+        watch(c.client)
+        if c.remote >= 0 { watch(c.remote) }
         clients.removeValue(forKey: c.id)
         watchListener()
     }
     func fail(_ c: Connection, _ rep: UInt8) {
         if let id = c.dnsID { removeDNS(id); c.dnsID = nil }
-        if c.remote >= 0 { watch(c.remote, 0); close(c.remote); c.remote = -1 }
+        if c.remote >= 0 { watch(c.remote); close(c.remote); c.remote = -1 }
         c.upstream.clear()
         c.downstream.append([5, rep, 0, 1, 0, 0, 0, 0, 0, 0]) //сокс5, код ошибки, резерв поле, IPv4, нулевой адрес, нулевой порт
         c.stage = .closing; c.deadline = now() + closingTimeout
@@ -118,7 +123,7 @@ final class Proxy {
         connectNext(c)
     }
     private func connectNext(_ c: Connection, error: Int32 = EHOSTUNREACH) {
-        if c.remote >= 0 { watch(c.remote, 0); close(c.remote); c.remote = -1 }
+        if c.remote >= 0 { watch(c.remote); close(c.remote); c.remote = -1 }
         var lastError = error
         while c.nextAddress < c.addresses.count && now() < c.connectEnd {
             let ip = c.addresses[c.nextAddress]
@@ -138,7 +143,7 @@ final class Proxy {
                 }
                 close(c.remote); c.remote = -1
             } catch {
-                lastError = errno
+                lastError = (error as? ProxyError)?.errorNumber ?? EIO
                 if c.remote >= 0 { close(c.remote); c.remote = -1 }
             }
         }
@@ -314,8 +319,7 @@ final class Proxy {
             if n < 0 { if errno == EINTR { continue }; return }
             guard n >= DNS.headerSize else { continue }
             let id = UInt16(DNS.readUInt16(dnsBuffer, at: 0))
-            guard let job = jobs[id], let c = clients[job.clientID] else { continue }
-            // Парсер читает исходную память. Копии всей датаграммы больше нет.
+            guard let job = jobs[id], job.attempts > 0, let c = clients[job.clientID] else { continue }
             let reply = dnsBuffer.withUnsafeBufferPointer { memory in
                 DNS.parseResponse(UnsafeBufferPointer(start: memory.baseAddress, count: n), expected: job.name)
             }
@@ -328,39 +332,43 @@ final class Proxy {
         }
     }
 
-    private func watch(_ fd: Int32, _ events: Int16, _ id: Int = -1, _ client: Bool = false) {
-        if let index = positions[fd] {
-            if events != 0 { polls[index].events = events; return }
-            let last = polls.count - 1
-            polls.swapAt(index, last); owners.swapAt(index, last)
-            positions[polls[index].fd] = index
-            polls.removeLast(); owners.removeLast(); positions.removeValue(forKey: fd)
-        } else if events != 0 {
-            positions[fd] = polls.count
-            polls.append(pollfd(fd: fd, events: events, revents: 0))
-            owners.append((id, client))
+    private func changeFilter(_ fd: Int32, _ filter: Int32, enabled: Bool, token: UInt64) {
+        var change = kevent64_s()
+        change.ident = UInt64(fd)
+        change.filter = Int16(filter)
+        change.flags = UInt16(enabled ? EV_ADD : EV_DELETE)
+        change.udata = token
+        while kevent64(eventQueue, &change, 1, nil, 0, 0, nil) < 0 {
+            if errno == EINTR { continue }
+            if !enabled && errno == ENOENT { return }
+            if watchError == nil { watchError = systemError("kevent64 change") }
+            return
         }
     }
+    private func watch(_ fd: Int32, read: Bool = false, write: Bool = false,
+                       id: Int = -1, client: Bool = false) {
+        let previous = watches[fd]
+        let wasReading = previous?.read ?? false
+        let wasWriting = previous?.write ?? false
+        guard read != wasReading || write != wasWriting else { return }
+        if previous == nil { nextWatchToken += 1 }
+        let token = previous?.token ?? nextWatchToken
+        if read != wasReading { changeFilter(fd, EVFILT_READ, enabled: read, token: token) }
+        if write != wasWriting { changeFilter(fd, EVFILT_WRITE, enabled: write, token: token) }
+        watches[fd] = read || write ? Watch(token: token, id: id, client: client, read: read, write: write) : nil
+    }
     private func watchListener() {
-        watch(listener, clients.count < maxClients && now() >= acceptAfter ? Int16(POLLIN) : 0)
+        watch(listener, read: clients.count < maxClients && now() >= acceptAfter)
     }
     private func refresh(_ c: Connection) {
         guard clients[c.id] != nil else { return }
         if c.stage != .relay && c.stage != .dns { nextTimer = min(nextTimer, c.deadline) }
-        if c.clientResumeAt > 0 { nextTimer = min(nextTimer, c.clientResumeAt) }
-        if c.remoteResumeAt > 0 { nextTimer = min(nextTimer, c.remoteResumeAt) }
-        var events: Int16 = 0
-        if c.stage != .closing && !c.clientEOF && c.upstream.free > 0 { events |= Int16(POLLIN) }
-        if c.downstream.count > 0 { events |= Int16(POLLOUT) }
-        watch(c.client, c.clientResumeAt > now() ? 0 : events, c.id, true)
+        watch(c.client, read: c.stage != .closing && !c.clientEOF && c.upstream.free > 0,
+              write: c.downstream.count > 0, id: c.id, client: true)
         if c.remote >= 0 {
-            events = 0
-            if c.stage == .connecting { events = Int16(POLLOUT) }
-            else if c.stage == .relay {
-                if !c.remoteEOF && c.downstream.free > 0 { events |= Int16(POLLIN) }
-                if c.upstream.count > 0 { events |= Int16(POLLOUT) }
-            }
-            watch(c.remote, c.remoteResumeAt > now() ? 0 : events, c.id)
+            watch(c.remote, read: c.stage == .relay && !c.remoteEOF && c.downstream.free > 0,
+                  write: c.stage == .connecting || (c.stage == .relay && c.upstream.count > 0),
+                  id: c.id)
         }
     }
     private func updateDNS(_ id: UInt16) {
@@ -369,16 +377,16 @@ final class Proxy {
                 ? job.queueDeadline : min(job.queueDeadline, job.sendRetryAt)
             nextTimer = min(nextTimer, time)
         }
-        watch(resolver, Int16(POLLIN) | (waitingDNS.isEmpty ? 0 : Int16(POLLOUT)))
+        watch(resolver, read: true, write: !waitingDNS.isEmpty)
     }
     private func removeDNS(_ id: UInt16) {
         jobs.removeValue(forKey: id)
         waitingDNS.remove(id)
-        watch(resolver, Int16(POLLIN) | (waitingDNS.isEmpty ? 0 : Int16(POLLOUT)))
+        watch(resolver, read: true, write: !waitingDNS.isEmpty)
     }
     func timers() {
         let time = now()
-        guard time >= nextTimer else { return } // До ближайшего срока коллекции не обходим.
+        guard time >= nextTimer else { return }
         nextTimer = .infinity
         if acceptAfter > time { nextTimer = acceptAfter }
         watchListener()
@@ -387,13 +395,11 @@ final class Proxy {
         clientIDs.append(contentsOf: clients.keys)
         for id in clientIDs {
             guard let c = clients[id] else { continue }
-            if c.clientResumeAt <= time { c.clientResumeAt = 0 }
-            if c.remoteResumeAt <= time { c.remoteResumeAt = 0 }
             if c.stage != .relay && c.stage != .dns && c.deadline <= time {
                 if c.stage == .connecting { connectNext(c, error: ETIMEDOUT) }
                 else { remove(c) }
             }
-            refresh(c) // Обновляем готовность и запоминаем ближайшие сроки.
+            refresh(c)
         }
 
         jobIDs.removeAll(keepingCapacity: true)
@@ -416,59 +422,53 @@ final class Proxy {
             updateDNS(id)
         }
     }
+    private func waitForEvents() -> Int32 {
+        if nextTimer.isFinite {
+            let delay = max(0, nextTimer - now())
+            let seconds = delay.rounded(.down)
+            var timeout = timespec(tv_sec: Int(seconds), tv_nsec: Int((delay - seconds) * 1_000_000_000))
+            return ready.withUnsafeMutableBufferPointer {
+                kevent64(eventQueue, nil, 0, $0.baseAddress, Int32($0.count), 0, &timeout)
+            }
+        }
+        return ready.withUnsafeMutableBufferPointer {
+            kevent64(eventQueue, nil, 0, $0.baseAddress, Int32($0.count), 0, nil)
+        }
+    }
     func run() throws {
         watchListener()
-        watch(resolver, Int16(POLLIN))
+        watch(resolver, read: true)
         while true {
             timers()
-            let timeout: Int32 = nextTimer.isFinite
-            ? Int32(min(Double(Int32.max), max(1, ((nextTimer - now()) * millisecondsPerSecond).rounded(.up))))
-                : -1
-            let result = polls.withUnsafeMutableBufferPointer { poll($0.baseAddress, nfds_t($0.count), timeout) }
-            if result < 0 { if errno == EINTR { continue }; throw systemError("poll") }
-            ready.removeAll(keepingCapacity: true)
-            var remaining = result
-            for index in polls.indices where polls[index].revents != 0 {
-                let p = polls[index], owner = owners[index]
-                ready.append((p.fd, p.events, p.revents, owner.id, owner.client))
-                remaining -= 1
-                if remaining == 0 { break }
-            }
-            for event in ready {
-                if event.fd == listener { acceptClients(); continue }
-                if event.fd == resolver {
-                    if event.returned & Int16(POLLIN | POLLERR) != 0 { readDNS() }
-                    if event.returned & Int16(POLLOUT) != 0 {
+            if let watchError { throw watchError }
+            let result = waitForEvents()
+            if result < 0 { if errno == EINTR { continue }; throw systemError("kevent64 wait") }
+            for index in 0..<Int(result) {
+                let event = ready[index]
+                let fd = Int32(event.ident)
+                guard let watch = watches[fd], watch.token == event.udata else { continue }
+                let reading = event.filter == Int16(EVFILT_READ)
+                guard reading ? watch.read : watch.write else { continue }
+
+                if fd == listener { acceptClients(); continue }
+                if fd == resolver {
+                    if reading { readDNS() }
+                    else {
                         dnsIDs.removeAll(keepingCapacity: true)
                         dnsIDs.append(contentsOf: waitingDNS)
                         for id in dnsIDs { sendDNS(id) }
                     }
                     continue
                 }
-                guard let c = clients[event.id], event.fd == (event.client ? c.client : c.remote) else { continue }
-                if !event.client && c.stage == .connecting {
+                guard let c = clients[watch.id], fd == (watch.client ? c.client : c.remote) else { continue }
+                if !watch.client && c.stage == .connecting {
                     var error: Int32 = 0, length = socklen_t(MemoryLayout<Int32>.size)
                     if getsockopt(c.remote, SOL_SOCKET, SO_ERROR, &error, &length) != 0 { error = errno }
                     if error != 0 { connectNext(c, error: error) } else { connected(c) }
+                } else if reading {
+                    read(c, client: watch.client)
                 } else {
-                    if event.returned & Int16(POLLNVAL | POLLERR) != 0 { remove(c); continue }
-                    let hungUp = event.returned & Int16(POLLHUP) != 0
-                    let input = event.client ? c.upstream : c.downstream
-                    let output = event.client ? c.downstream : c.upstream
-                    let beforeRead = input.count, beforeWrite = output.count
-                    if (event.returned & Int16(POLLIN) != 0 || hungUp) && event.events & Int16(POLLIN) != 0 {
-                        read(c, client: event.client)
-                    }
-                    guard clients[c.id] != nil else { continue }
-                    if event.returned & Int16(POLLOUT) != 0 || (hungUp && event.events & Int16(POLLOUT) != 0) {
-                        write(c, client: event.client)
-                    }
-                    guard clients[c.id] != nil else { continue }
-                    let eof = event.client ? c.clientEOF : c.remoteEOF
-                    if hungUp && input.count == beforeRead && output.count == beforeWrite && (!eof || output.count > 0) {
-                        let resumeAt = now() + hupRetryDelay
-                        if event.client { c.clientResumeAt = resumeAt } else { c.remoteResumeAt = resumeAt }
-                    }
+                    write(c, client: watch.client)
                 }
                 finish(c)
                 refresh(c)
