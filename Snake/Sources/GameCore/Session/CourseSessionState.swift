@@ -12,12 +12,19 @@ extension CourseSession {
             && GameRules.foodReserve.contains(Int(config.foodStatic)) && GameRules.turnIntervalMs.contains(Int(config.stateDelayMs))
     }
 
+    func applyDeputyRole(to game: inout Game, id: Int) {
+        for other in game.players.keys where game.players[other]?.role == .deputy {
+            game.players[other]?.role = .normal
+        }
+        game.players[id]?.role = .deputy
+    }
+
     func publish() {
         guard let config, let playerID, let bufferedState else { return }
         self.bufferedState = nil
         let state = bufferedState.state
 
-        guard let game = makeGame(config: config, state: state),
+        guard var game = makeGame(config: config, state: state),
               game.players[Int(playerID)] != nil else { return }
 
         guard state.players.players.filter({ $0.role == .master }).count == 1,
@@ -46,6 +53,18 @@ extension CourseSession {
 
         addresses = newAddresses
         types = Dictionary(uniqueKeysWithValues: state.players.players.map { (Int($0.id), $0.type) })
+        if let deputyOrder, state.stateOrder < deputyOrder {
+            applyDeputyRole(to: &game, id: Int(playerID))
+        } else {
+            deputyOrder = nil
+        }
+        if let requested = uncertainStatus {
+            uncertainStatus = nil
+            let playing = game.players[Int(playerID)]?.body.isEmpty == false
+            if playing != (requested == .playing) {
+                notify(.notice("Смена статуса не подтверждена. Текущий статус — \(playing ? "играю" : "смотрю")."))
+            }
+        }
         lastGame = game
         lastOrder = state.stateOrder
         notify(.snapshot(game, Int(playerID)))

@@ -9,7 +9,9 @@ private enum Constants {
     static let pingMs: UInt64 = 100
     static let maxReplyEndpoints = 128
     static let maxPendingPackets = 64
-    static let errorTimeoutMs: UInt64 = 1000
+    // State, Ping, смена ведущего, назначение заместителя и передача управления.
+    static let reservedSlots = 5
+    static let errorLimit = maxPendingPackets - reservedSlots
 }
 
 //управление игрой со стороны МАСТЕРА
@@ -20,6 +22,8 @@ final class LANHost {
         var snapshotSourceIP: String?
         var received: UInt64
         var sent: UInt64
+        var deferredRoles: [Wire.NodeRoleChangeMsg] = []
+        var needsState = false
         var statusOrder: Int64 = Constants.noSequence
         var pending: [Int64: Pending] = [:]
     }
@@ -27,9 +31,13 @@ final class LANHost {
         let message: Wire
         let bytes: Data
         var sent: UInt64
-        var expires: UInt64? = nil
+    }
+    private struct JoinErrors {
+        var pending: [Int64: Pending] = [:]
+        var lastActivity: UInt64
     }
     private enum Exit {
+        case waiting(peer: Int, message: Wire.OneOf_Type, until: UInt64)
         case snapshot(peer: Int, sequence: Int64, until: UInt64) //отправка заму состояние игры
         case role(peer: Int, sequence: Int64, until: UInt64) //сообщ о назначении мастера
     }
@@ -37,13 +45,14 @@ final class LANHost {
     private(set) var game: Game
     private(set) var order: Int32
     let id: Int
-    private let transport: UDPTransport
+    private let pendingLimit: Int
+    private let transport: GameTransport
     private let notify: (CourseSession.Event) -> Void
     private let stop: (String) -> Void
     private var peers: [Int: Peer]
     private var replies: [Endpoint: ReplyWindow] = [:]
     private var types: [Int: Snakes_V2_PlayerType]
-    private var rejected: [Endpoint: Pending] = [:]
+    private var rejected: [Endpoint: JoinErrors] = [:]
     private var sequence: Int64
     private var turn: UInt64
     private var lastAnnouncement: UInt64 = 0
@@ -51,8 +60,9 @@ final class LANHost {
 
     init(game: Game, id: Int, order: Int32 = 0, sequence: Int64 = 0,
         addresses: [Int: Endpoint] = [:], types: [Int: Snakes_V2_PlayerType] = [:],
-        transport: UDPTransport, now: UInt64,
+        transport: GameTransport, now: UInt64, pendingLimit: Int = Constants.maxPendingPackets,
         notify: @escaping (CourseSession.Event) -> Void, stop: @escaping (String) -> Void) {
+        self.pendingLimit = min(Constants.maxPendingPackets, max(1, pendingLimit))
         self.game = game
         self.id = id
         self.order = order
@@ -67,6 +77,20 @@ final class LANHost {
         turn = now + UInt64(game.interval)
     }
 
+    // При повышении собственные команды выполняются локально до первого State.
+    func applyLocalRequest(_ message: Wire) {
+        switch message.type {
+        case let .steer(command):
+            game.steer(Self.direction(command.direction), id: id, sequence: message.msgSeq)
+        case let .playerStatusChange(change):
+            do { try game.setPlaying(change.status == .playing, id: id) }
+            catch { notify(.notice(error.localizedDescription)) }
+        case .enableGrowth:
+            game.players[id]?.growthCheat = true
+        default: break
+        }
+    }
+
     func start(now: UInt64, inherited: Bool = false) {
         publish(now: now, changed: inherited)
         if inherited {
@@ -74,7 +98,7 @@ final class LANHost {
                 var role = Wire.NodeRoleChangeMsg()
                 role.senderRole = .master
                 role.stateOrder = order
-                send(.nodeRoleChange(role), to: peer, now: now)
+                sendRole(role, to: peer, now: now)
             }
             notifyDeputy(now: now)
         }
@@ -105,14 +129,28 @@ final class LANHost {
 
     func leave(now: UInt64) {
         guard exit == nil else { return }
-        guard let deputy, peers[deputy] != nil, order < Int32.max,
-            let seq = send(.state(state()), to: deputy, now: now) else { stop(""); return }
-        exit = .snapshot(peer: deputy, sequence: seq, until: now + Constants.leaveTimeoutMs)
+        guard let deputy, peers[deputy] != nil, order < Int32.max else { stop(""); return }
+        sendHandoff(.state(state()), to: deputy, until: now + Constants.leaveTimeoutMs, now: now)
+    }
+
+    private func sendHandoff(_ message: Wire.OneOf_Type, to peer: Int, until: UInt64, now: UInt64) {
+        guard let seq = send(message, to: peer, now: now) else {
+            exit = .waiting(peer: peer, message: message, until: until)
+            return
+        }
+        if case .state = message {
+            exit = .snapshot(peer: peer, sequence: seq, until: until)
+        } else {
+            exit = .role(peer: peer, sequence: seq, until: until)
+        }
     }
 
     func tick(now: UInt64) {
         if let exit {
             switch exit {
+            case let .waiting(peer, message, until):
+                guard now < until else { stop(""); return }
+                sendHandoff(message, to: peer, until: until, now: now)
             case let .snapshot(_, _, until), let .role(_, _, until):
                 if now >= until { stop(""); return }
             }
@@ -133,13 +171,18 @@ final class LANHost {
 
         }
         
-        for (endpoint, var item) in rejected where now - item.sent >= Constants.retryMs {
-            if let expires = item.expires, now >= expires { rejected.removeValue(forKey: endpoint); continue }
-            try? transport.send(item.bytes, to: endpoint)
-            item.sent = now
-            rejected[endpoint] = item
+        for (endpoint, errors) in rejected {
+            if now - errors.lastActivity >= Constants.peerTimeoutMs {
+                rejected.removeValue(forKey: endpoint)
+                continue
+            }
+            for (seq, item) in errors.pending where now - item.sent >= Constants.retryMs {
+                transmit(item.bytes, to: endpoint, now: now)
+                rejected[endpoint]?.pending[seq]?.sent = now
+            }
         }
         for peer in peers.keys {
+            retryDeferred(for: peer, now: now)
             guard let current = peers[peer] else { continue }
             for (seq, var pending) in current.pending where now - pending.sent >= Constants.retryMs {
                 try? transport.send(pending.bytes, to: current.endpoint)
@@ -148,7 +191,8 @@ final class LANHost {
                 peers[peer]?.sent = now
             }
             if exit == nil, let sent = peers[peer]?.sent, now - sent >= Constants.pingMs {
-                send(.ping(.init()), to: peer, now: now)
+                // При занятой очереди время отправки не меняется, следующий tick повторит попытку.
+                guard send(.ping(.init()), to: peer, now: now) != nil else { continue }
             }
         }
     }
@@ -163,8 +207,9 @@ final class LANHost {
         if case .ack = type {
             guard let peer = authenticated(message, endpoint), peers[peer]?.pending[message.msgSeq] != nil else {
                 if !message.hasSenderID, message.hasReceiverID, message.receiverID == Int32(id),
-                    rejected[endpoint]?.message.msgSeq == message.msgSeq {
-                    rejected.removeValue(forKey: endpoint)
+                    rejected[endpoint]?.pending.removeValue(forKey: message.msgSeq) != nil {
+                    rejected[endpoint]?.lastActivity = now
+                    if rejected[endpoint]?.pending.isEmpty == true { rejected.removeValue(forKey: endpoint) }
                 }
                 return
             }
@@ -183,7 +228,8 @@ final class LANHost {
                     let cached = try? Envelope.decode(bytes), cached.receiverID == message.senderID else { return }
             }
             if let peer = authenticated(message, endpoint) { peers[peer]?.received = now }
-            try? transport.send(bytes, to: endpoint)
+            rejected[endpoint]?.lastActivity = now
+            transmit(bytes, to: endpoint, now: now)
             return
         case .expired: return
         case .new: break
@@ -196,36 +242,40 @@ final class LANHost {
         }
         guard let peer = authenticated(message, endpoint) else { return }
         if exit != nil {
-            if case .ping = type { acknowledge(message, endpoint: endpoint, id: peer) }
+            if case .ping = type { acknowledge(message, endpoint: endpoint, id: peer, now: now) }
             return
         }
         switch type {
         case .ping:
-            acknowledge(message, endpoint: endpoint, id: peer)
+            acknowledge(message, endpoint: endpoint, id: peer, now: now)
         case .enableGrowth:
             enableGrowth(for: peer, now: now)
-            acknowledge(message, endpoint: endpoint, id: peer)
+            acknowledge(message, endpoint: endpoint, id: peer, now: now)
         case let .steer(command):
             if game.players[peer]?.body.isEmpty == false {
                 game.steer(Self.direction(command.direction), id: peer, sequence: message.msgSeq)
             }
-            acknowledge(message, endpoint: endpoint, id: peer)
+            acknowledge(message, endpoint: endpoint, id: peer, now: now)
         case let .playerStatusChange(status):
             if let previous = peers[peer]?.statusOrder, message.msgSeq > previous {
-                peers[peer]?.statusOrder = message.msgSeq
                 let playing = status.status == .playing
                 let changed = game.players[peer]?.body.isEmpty == playing
                 do {
                     try game.setPlaying(playing, id: peer)
-                    acknowledge(message, endpoint: endpoint, id: peer)
+                    acknowledge(message, endpoint: endpoint, id: peer, now: now)
                     if changed { publish(now: now) }
-                        else { send(.state(state()), to: peer, now: now) }
-                } catch { reject(message, reason: error.localizedDescription, endpoint: endpoint, peer: peer, now: now) }
+                    else { sendState(state(), to: peer, now: now) }
+                } catch {
+                    // Пока нет места для Error, повтор запроса должен пройти обработку заново.
+                    guard reject(message, reason: error.localizedDescription, endpoint: endpoint,
+                                 peer: peer, now: now) else { return }
+                }
+                peers[peer]?.statusOrder = message.msgSeq
             } else {
-                acknowledge(message, endpoint: endpoint, id: peer)
+                acknowledge(message, endpoint: endpoint, id: peer, now: now)
             }
         case .leave:
-            acknowledge(message, endpoint: endpoint, id: peer)
+            acknowledge(message, endpoint: endpoint, id: peer, now: now)
             let previous = deputy
             remove(peer)
             publish(now: now)
@@ -239,24 +289,26 @@ final class LANHost {
         guard GameRules.playerNameBytes.contains(join.playerName.utf8.count) else { return }
         if let existing = peers.first(where: { $0.value.endpoint == endpoint })?.key {
             peers[existing]?.received = now
-            acknowledge(request, endpoint: endpoint, id: existing)
-            send(.state(state()), to: existing, now: now)
+            acknowledge(request, endpoint: endpoint, id: existing, now: now)
+            sendState(state(), to: existing, now: now)
             return
         }
         
         guard replies[endpoint] != nil || replies.count < Constants.maxReplyEndpoints else { return }
         if replies[endpoint] == nil { replies[endpoint] = ReplyWindow() }
-        rejected.removeValue(forKey: endpoint)
         let previous = deputy
         do {
             let id = try game.join(name: join.playerName, playing: join.requestedStatus == .playing)
             peers[id] = Peer(endpoint: endpoint, received: now, sent: now)
             types[id] = join.playerType
-            acknowledge(request, endpoint: endpoint, id: id)
+            acknowledge(request, endpoint: endpoint, id: id, now: now)
             announce(to: endpoint, now: now)
             publish(now: now)
             if previous != deputy { notifyDeputy(now: now) }
-        } catch { reject(request, reason: error.localizedDescription, endpoint: endpoint, peer: nil, now: now) }
+        } catch {
+            guard reject(request, reason: error.localizedDescription, endpoint: endpoint,
+                         peer: nil, now: now) else { return }
+        }
     }
 
     private func authenticated(_ message: Wire, _ endpoint: Endpoint) -> Int? {
@@ -282,9 +334,7 @@ final class LANHost {
             role.senderRole = .normal
             role.receiverRole = .master
             role.stateOrder = order + 1
-            if let seq = send(.nodeRoleChange(role), to: deputy, now: now) {
-                exit = .role(peer: deputy, sequence: seq, until: until)
-            }
+            sendHandoff(.nodeRoleChange(role), to: deputy, until: until, now: now)
         case let .role(deputy, expected, _) where peer == deputy && sequence == expected:
             stop("")
         default: break
@@ -297,7 +347,30 @@ final class LANHost {
         var role = Wire.NodeRoleChangeMsg()
         role.receiverRole = .deputy
         role.stateOrder = order
-        send(.nodeRoleChange(role), to: deputy, now: now)
+        sendRole(role, to: deputy, now: now)
+    }
+
+    private func sendState(_ snapshot: Wire.StateMsg, to peer: Int, now: UInt64) {
+        let number = send(.state(snapshot), to: peer, now: now)
+        peers[peer]?.needsState = number == nil
+    }
+
+    private func sendRole(_ role: Wire.NodeRoleChangeMsg, to peer: Int, now: UInt64) {
+        guard send(.nodeRoleChange(role), to: peer, now: now) != nil else {
+            peers[peer]?.deferredRoles.append(role)
+            return
+        }
+    }
+
+    private func retryDeferred(for peer: Int, now: UInt64) {
+        // До первой отправки у уведомления ещё нет msg_seq.
+        while let role = peers[peer]?.deferredRoles.first {
+            guard send(.nodeRoleChange(role), to: peer, now: now) != nil else { return }
+            peers[peer]?.deferredRoles.removeFirst()
+        }
+        if exit == nil, peers[peer]?.needsState == true {
+            sendState(state(), to: peer, now: now)
+        }
     }
 
     private func nextSequence() -> Int64? {
@@ -318,9 +391,30 @@ final class LANHost {
         return message
     }
 
-    @discardableResult
     private func send(_ type: Wire.OneOf_Type, to peer: Int, now: UInt64) -> Int64? {
-        guard let endpoint = peers[peer]?.endpoint, let seq = nextSequence() else { return nil }
+        guard let endpoint = peers[peer]?.endpoint else { return nil }
+        guard sequence < Int64.max else { stop("Исчерпан счётчик сообщений"); return nil }
+        let seq = sequence + 1
+        var pending = peers[peer]?.pending ?? [:]
+        pending = pending.filter { seq - $0.key < ReplyWindow.windowSize }
+        switch type {
+        case .state:
+            pending = pending.filter { item in
+                if case .state = item.value.message.type { return false }
+                return true
+            }
+        case .ping:
+            for (number, item) in pending {
+                if case .ping = item.message.type { return number }
+            }
+        default: break
+        }
+        let errors = rejected[endpoint]?.pending.keys.filter { seq - $0 < ReplyWindow.windowSize }.count ?? 0
+        let count = pending.count + errors
+        if case .error = type, count >= Constants.errorLimit { return nil }
+        guard count < pendingLimit else { return nil }
+        sequence = seq
+        pruneErrors(at: endpoint, sequence: seq)
         var message = packet(type, sequence: seq, peer: peer)
         if case var .state(snapshot) = type, endpoint.address != UDPTransport.loopbackAddress,
            snapshot.state.players.players.contains(where: { $0.ipAddress == UDPTransport.loopbackAddress }) {
@@ -335,23 +429,6 @@ final class LANHost {
             }
         }
         guard let bytes = encode(message) else { return nil }
-        var pending = peers[peer]?.pending ?? [:]
-        pending = pending.filter { seq - $0.key < ReplyWindow.windowSize }
-    
-        switch type {
-        case .state:
-            pending = pending.filter { item in
-                if case .state = item.value.message.type { return false }
-                return true
-            }
-        case .ping:
-            pending = pending.filter { item in
-                if case .ping = item.value.message.type { return false }
-                return true
-            }
-        default: break
-        }
-        guard pending.count < Constants.maxPendingPackets else { return nil }
         pending[seq] = Pending(message: message, bytes: bytes, sent: now)
         peers[peer]?.pending = pending
         peers[peer]?.sent = now
@@ -367,30 +444,51 @@ final class LANHost {
         }
     }
 
-    private func acknowledge(_ request: Wire, endpoint: Endpoint, id: Int) {
-        reply(.ack(.init()), sequence: request.msgSeq, to: endpoint, peer: id, request: request)
+    private func transmit(_ bytes: Data, to endpoint: Endpoint, now: UInt64) {
+        do {
+            try transport.send(bytes, to: endpoint)
+            if let peer = peers.first(where: { $0.value.endpoint == endpoint })?.key {
+                peers[peer]?.sent = now
+            }
+        } catch { return }
     }
 
-    private func reject(_ request: Wire, reason: String, endpoint: Endpoint, peer: Int?, now: UInt64) {
+    private func acknowledge(_ request: Wire, endpoint: Endpoint, id: Int, now: UInt64) {
+        let ack = packet(.ack(.init()), sequence: request.msgSeq, peer: id)
+        guard let bytes = encode(ack) else { return }
+        replies[endpoint]?.commit(request.msgSeq, response: bytes)
+        transmit(bytes, to: endpoint, now: now)
+    }
+
+    private func pruneErrors(at endpoint: Endpoint, sequence: Int64) {
+        guard let errors = rejected[endpoint] else { return }
+        let active = errors.pending.filter { sequence - $0.key < ReplyWindow.windowSize }
+        if active.isEmpty { rejected.removeValue(forKey: endpoint) }
+        else { rejected[endpoint]?.pending = active }
+    }
+
+    private func reject(_ request: Wire, reason: String, endpoint: Endpoint, peer: Int?, now: UInt64) -> Bool {
         var error = Wire.ErrorMsg()
         error.errorMessage = reason
         error.requestSeq = request.msgSeq
-        if let peer, let seq = send(.error(error), to: peer, now: now),
-            let bytes = peers[peer]?.pending[seq]?.bytes {
+        if let peer {
+            guard let seq = send(.error(error), to: peer, now: now),
+                  let bytes = peers[peer]?.pending[seq]?.bytes else { return false }
             replies[endpoint]?.commit(request.msgSeq, response: bytes)
-        } else if peer == nil, let seq = nextSequence() {
-            let message = packet(.error(error), sequence: seq, peer: nil)
-            guard let bytes = encode(message) else { return }
-            replies[endpoint]?.commit(request.msgSeq, response: bytes)
-            rejected[endpoint] = Pending(message: message, bytes: bytes, sent: now, expires: now + Constants.errorTimeoutMs)
-            try? transport.send(bytes, to: endpoint)
+            return true
         }
-    }
 
-    private func reply(_ type: Wire.OneOf_Type, sequence: Int64, to endpoint: Endpoint, peer: Int?, request: Wire) {
-        guard let bytes = encode(packet(type, sequence: sequence, peer: peer)) else { return }
+        guard let seq = nextSequence() else { return false }
+        pruneErrors(at: endpoint, sequence: seq)
+        guard (rejected[endpoint]?.pending.count ?? 0) < Constants.errorLimit else { return false }
+        let message = packet(.error(error), sequence: seq, peer: nil)
+        guard let bytes = encode(message) else { return false }
         replies[endpoint]?.commit(request.msgSeq, response: bytes)
-        try? transport.send(bytes, to: endpoint)
+        rejected[endpoint, default: JoinErrors(lastActivity: now)].pending[seq] =
+            Pending(message: message, bytes: bytes, sent: now)
+        rejected[endpoint]?.lastActivity = now
+        transmit(bytes, to: endpoint, now: now)
+        return true
     }
 
     private func publish(now: UInt64, changed: Bool = true) {
@@ -400,7 +498,7 @@ final class LANHost {
         }
         notify(.snapshot(game, id))
         let snapshot = state()
-        for peer in peers.keys { send(.state(snapshot), to: peer, now: now) }
+        for peer in peers.keys { sendState(snapshot, to: peer, now: now) }
     }
 
     private func announce(to endpoint: Endpoint? = nil, now: UInt64) {
@@ -420,7 +518,7 @@ final class LANHost {
         var payload = Wire.AnnouncementMsg()
         payload.games = [announcement]
         guard let bytes = encode(packet(.announcement(payload), sequence: seq, peer: nil)) else { return }
-        if let endpoint { try? transport.send(bytes, to: endpoint) }
+        if let endpoint { transmit(bytes, to: endpoint, now: now) }
             else {
             lastAnnouncement = now
             _ = transport.announce(bytes)

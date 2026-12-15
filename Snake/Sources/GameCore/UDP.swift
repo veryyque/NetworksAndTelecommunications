@@ -25,7 +25,15 @@ private func withAddress<T>(_ address: inout sockaddr_in, _ body: (UnsafeMutable
 
 private func socketError() -> POSIXError { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
 
-public final class UDPTransport {
+protocol GameTransport: AnyObject {
+    func send(_ data: Data, to peer: Endpoint) throws
+    func announce(_ bytes: Data) -> [Error]
+    func matchesLocalEndpoint(_ endpoint: Endpoint) -> Bool
+    func catalogueEndpoint(for endpoint: Endpoint) -> Endpoint
+    func sourceAddress(toward peer: Endpoint) -> String?
+}
+
+public final class UDPTransport: GameTransport {
     static let loopbackAddress = "127.0.0.1"
     public static let group = Endpoint(address: "239.192.0.4", port: 9193)
     private let gameSocket: Int32

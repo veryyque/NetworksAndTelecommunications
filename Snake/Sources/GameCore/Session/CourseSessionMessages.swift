@@ -15,8 +15,11 @@ extension CourseSession {
             throw Failure("Соединение закрыто")
         }
 
-        if reliable { requests = requests.filter { sequence - $0.key < (ReplyWindow.windowSize - 1) } } //удаляю старые запросы
-        if reliable, requests.count >= Constants.maxPendingPackets { throw Failure("Сервер не подтвердил предыдущие запросы") }
+        let next = sequence + 1
+        let expired = reliable ? requests.keys.filter { next - $0 >= ReplyWindow.windowSize } : []
+        if reliable, requests.count - expired.count >= Constants.maxPendingPackets {
+            throw Failure("Сервер не подтвердил предыдущие запросы")
+        }
         if ack == nil { sequence += 1 }
 
         var message = Wire()
@@ -39,6 +42,15 @@ extension CourseSession {
         lastSent = now
 
         if reliable { //сохраняю сообщ для повторной отправки
+            for number in expired {
+                guard let old = requests.removeValue(forKey: number), number == latestStatusSequence,
+                      case let .playerStatusChange(change) = old.message.type else { continue }
+                uncertainStatus = change.status
+            }
+            if case .playerStatusChange = type {
+                latestStatusSequence = message.msgSeq
+                uncertainStatus = nil
+            }
             let expires: UInt64
             switch type {
             case .join: expires = deadline
@@ -86,20 +98,21 @@ extension CourseSession {
                message.senderID > 0, message.hasReceiverID,
                message.receiverID > 0 {
 
+                guard case .join = requests[joinSequence]?.message.type else { return }
+                guard matchesEarlyIdentity(message) else { return }
                 joinRecoveryUntil = nil
                 masterID = message.senderID
                 playerID = message.receiverID
                 requests.removeValue(forKey: joinSequence)
                 lastReceived = now
 
-                if let earlyState, earlyState.senderID == masterID, earlyState.receiverID == playerID {
-                    bufferedState = earlyState.state
-                }
+                bufferedState = earlyState?.state
 
                 earlyState = nil
                 publish()
 
-            } else if case let .error(error) = type, error.requestSeq == joinSequence {
+            } else if case let .error(error) = type, error.requestSeq == joinSequence,
+                      case .join = requests[joinSequence]?.message.type {
                 _ = try? send(.ack(.init()), ack: message.msgSeq, receiver: message.hasSenderID ? message.senderID : nil, reliable: false)
                 finish(error.errorMessage)
             } else {
@@ -122,6 +135,7 @@ extension CourseSession {
         case let .cached(data):
             lastReceived = now
             try? transport?.send(data, to: endpoint)
+            lastSent = now
             return
         case .expired: return
         case .new: break
@@ -148,6 +162,17 @@ extension CourseSession {
             guard role.hasSenderRole || role.hasReceiverRole, role.stateOrder >= 0 else { return }
             acknowledge(message)
 
+            if role.hasReceiverRole, role.receiverRole == .deputy,
+               !role.hasSenderRole || role.senderRole == .master,
+               role.stateOrder > lastOrder, role.stateOrder > (deputyOrder ?? Constants.noStateOrder) {
+                deputyOrder = role.stateOrder
+                if let playerID, var game = lastGame {
+                    applyDeputyRole(to: &game, id: Int(playerID))
+                    lastGame = game
+                    notify(.snapshot(game, Int(playerID)))
+                }
+            }
+
             if role.hasSenderRole, role.senderRole == .normal, role.hasReceiverRole,
                role.receiverRole == .master, lastOrder < Int32.max, role.stateOrder == lastOrder + 1,
                let playerID, lastGame?.players[Int(playerID)]?.role == .deputy {
@@ -157,7 +182,9 @@ extension CourseSession {
 
         case let .error(error):
             acknowledge(message)
-            if requests.removeValue(forKey: error.requestSeq) != nil { notify(.notice(error.errorMessage)) }
+            guard requests[error.requestSeq]?.isStatusChange == true else { return }
+            requests.removeValue(forKey: error.requestSeq)
+            notify(.notice(error.errorMessage))
 
         default: break
         }
@@ -175,13 +202,8 @@ extension CourseSession {
               let advertised = list.games.first(where: { $0.gameName == gameName }),
               Self.validConfig(advertised.config) else { return }
 
-        server = endpoint
         config = advertised.config
-        earlyState = nil
-        requests.removeAll()
-        joinRecoveryUntil = nil
-
-        do { try join() } catch { finish(error.localizedDescription) }
+        do { try retryJoin(at: endpoint) } catch { finish(error.localizedDescription) }
     }
 
     private func acceptNewMaster(_ message: Wire, from endpoint: Endpoint) {
@@ -196,9 +218,14 @@ extension CourseSession {
         acknowledge(message)
     }
 
+    private func matchesEarlyIdentity(_ message: Wire) -> Bool {
+        guard let earlyState else { return true }
+        return message.senderID == earlyState.senderID && message.receiverID == earlyState.receiverID
+    }
+
     private func receiveBeforeJoinAck(_ message: Wire) {
         guard message.hasSenderID, message.hasReceiverID, message.senderID > 0,
-              message.receiverID > 0 else { return }
+              message.receiverID > 0, matchesEarlyIdentity(message) else { return }
 
         switch message.type {
         case let .state(snapshot):
@@ -219,8 +246,7 @@ extension CourseSession {
             }
 
         case .ping:
-            guard let earlyState, earlyState.senderID == message.senderID,
-                  earlyState.receiverID == message.receiverID else { return }
+            guard earlyState != nil else { return }
 
         default: return
         }

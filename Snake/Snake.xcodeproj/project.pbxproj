@@ -69,8 +69,8 @@
 			membershipExceptions = (
 				CourseCatalog.swift,
 				CourseSession.swift,
-				"CourseSession+Messsages.swift",
-				"CourseSession+State.swift",
+				"CourseSessionMessages.swift",
+				"CourseSessionState.swift",
 			);
 			target = 5732924D30C5809C00FCBEA6 /* Snakes Deputy */;
 		};

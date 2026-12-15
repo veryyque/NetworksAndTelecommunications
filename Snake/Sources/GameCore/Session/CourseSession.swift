@@ -29,6 +29,16 @@ final class CourseSession {
         var bytes: Data
         var lastSent: UInt64
         let deadline: UInt64
+
+        var isPing: Bool {
+            if case .ping = message.type { return true }
+            return false
+        }
+
+        var isStatusChange: Bool {
+            if case .playerStatusChange = message.type { return true }
+            return false
+        }
     }
 
     //параметры игры
@@ -40,7 +50,7 @@ final class CourseSession {
 
     //сетевое вз
     private let queue = DispatchQueue(label: "snakes.course-session")
-    var transport: UDPTransport?
+    var transport: GameTransport?
     var server: Endpoint? //текущий адрес MASTER
     private var timer: DispatchSourceTimer?
 
@@ -63,6 +73,9 @@ final class CourseSession {
     var earlyState: Wire? //состояние пришло до подтверждения подключения
     var bufferedState: Wire.StateMsg? //временно сохр
     var config: Snakes_V2_GameConfig?
+    var deputyOrder: Int32?
+    var latestStatusSequence: Int64?
+    var uncertainStatus: Snakes_V2_PlayerStatus?
     var lastOrder: Int32 = Constants.noStateOrder
 
     //временные парам
@@ -151,6 +164,23 @@ final class CourseSession {
         if let server { print("Join #\(joinSequence) отправлен на \(server.address):\(server.port)") }
     }
 
+    func retryJoin(at endpoint: Endpoint) throws {
+        guard let transport, let original = requests[joinSequence],
+              case .join = original.message.type else { throw Failure("Исходный Join потерян") }
+        let time = now
+        deadline = time + Constants.joinTimeoutMs
+        triedEndpoints.insert(endpoint)
+        server = endpoint
+        incoming = ReplyWindow()
+        earlyState = nil
+        bufferedState = nil
+        joinRecoveryUntil = nil
+        try transport.send(original.bytes, to: endpoint)
+        lastSent = time
+        requests[joinSequence] = Request(message: original.message, bytes: original.bytes,
+                                         lastSent: time, deadline: deadline)
+    }
+
     private func startTimer() {
         let ticker = DispatchSource.makeTimerSource(queue: queue)
         ticker.schedule(deadline: .now(), repeating: .milliseconds(Constants.tickIntervalMs))
@@ -163,7 +193,6 @@ final class CourseSession {
         ticker.resume()
     }
 
-    //смена направления змейки
     func enableGrowth() {
         queue.async { [self] in
             if let host { host.enableGrowth(for: host.id, now: now); return }
@@ -229,8 +258,18 @@ final class CourseSession {
     //создаю ведущего
     private func becomeHost(_ game: Game, id: Int, inherited: Bool = false) {
         guard let transport else { return }
-        let host = LANHost(game: game, id: id, order: inherited ? lastOrder : 0, sequence: sequence, addresses: addresses, types: types, transport: transport, now: now, notify: notify, stop: { [weak self] in self?.finish($0) })
+        let baseOrder = inherited ? max(lastOrder, deputyOrder ?? lastOrder) : 0
+        let host = LANHost(game: game, id: id, order: baseOrder, sequence: sequence,
+                           addresses: addresses, types: types, transport: transport, now: now,
+                           notify: notify, stop: { [weak self] in self?.finish($0) })
         self.host = host
+        if inherited {
+            for number in requests.keys.sorted() {
+                guard let request = requests[number] else { continue }
+                if request.isStatusChange && number != latestStatusSequence { continue }
+                host.applyLocalRequest(request.message)
+            }
+        }
         requests.removeAll()
         host.start(now: now, inherited: inherited)
     }
@@ -247,6 +286,7 @@ final class CourseSession {
         print("[FAILOVER] switchMaster: я {\(failoverPeer(playerID))}, прежний MASTER {\(failoverPeer(masterID, at: server))}, новый MASTER {\(failoverPeer(id, at: endpoint))}; роли по последнему State")
         server = endpoint
         masterID = id
+        deputyOrder = nil
         incoming = ReplyWindow()
         lastReceived = now
         bufferedState = nil
@@ -267,6 +307,7 @@ final class CourseSession {
             return
         }
         print("[FAILOVER] promote: принимаю роль MASTER, id=\(playerID)")
+        guard leaveSequence == nil else { finish(""); return }
         game.leave(Int(masterID))
         becomeHost(game, id: Int(playerID), inherited: true)
     }
@@ -293,7 +334,7 @@ final class CourseSession {
         switchMaster(id: Int32(deputy), endpoint: endpoint)
     }
 
-    private func maintainConnection() {
+    func maintainConnection() {
         guard let transport, let server else { return }
         let time = now
         if stopped { return }
@@ -340,8 +381,8 @@ final class CourseSession {
                 lastDiscover = time
             }
 
-            if now - lastSent >= Constants.pingMs {
-                _ = try? send(.ping(.init()), reliable: false)
+            if now - lastSent >= Constants.pingMs, !requests.values.contains(where: { $0.isPing }) {
+                _ = try? send(.ping(.init()))
             }
         }
     }
