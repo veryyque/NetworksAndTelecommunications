@@ -66,17 +66,30 @@ struct DNS {
         return highByte * byteBase + lowByte
     }
 
-    static func readName<Bytes: RandomAccessCollection>(_ packet: Bytes, cursor: inout Int) throws -> String where Bytes.Element == UInt8, Bytes.Index == Int {
+    private enum ParseError: Error {
+        case truncated
+        case invalidNameBounds
+    }
+
+    private static func readName<Bytes: RandomAccessCollection>(_ packet: Bytes, cursor: inout Int,
+                                                                end: Int? = nil) throws -> [String] where Bytes.Element == UInt8, Bytes.Index == Int {
         var position = cursor
         var positionAfterPointer: Int?
         var nameParts: [String] = []
         var visitedPositions = Set<Int>()
         var nameLength = 0
 
-        while true {
-            guard position < packet.count else {
-                throw ProxyError("DNS-имя выходит за границы пакета")
+        func checkBounds(_ offset: Int) throws {
+            if positionAfterPointer == nil && end == nil {
+                guard offset <= packet.count else { throw ParseError.truncated }
+            } else {
+                let limit = positionAfterPointer == nil ? (end ?? packet.count) : packet.count
+                guard offset <= limit else { throw ParseError.invalidNameBounds }
             }
+        }
+
+        while true {
+            try checkBounds(position + 1)
             guard visitedPositions.insert(position).inserted else {
                 throw ProxyError("Циклическая ссылка в DNS-имени")
             }
@@ -87,20 +100,20 @@ struct DNS {
             let firstByte = Int(packet[position])
             if firstByte == 0 {
                 cursor = positionAfterPointer ?? (position + 1)
-                return nameParts.joined(separator: ".").lowercased()
+                return nameParts
             }
 
             let isPointer = (firstByte & 0xC0) == 0xC0 //ссылка
             if isPointer {
-                guard position + 1 < packet.count else {
-                    throw ProxyError("Неполная ссылка в DNS-имени")
-                }
+                try checkBounds(position + 2)
                 if positionAfterPointer == nil {
                     positionAfterPointer = position + 2
                 }
                 let highBits = firstByte & 0x3F
                 let lowByte = Int(packet[position + 1])
-                position = highBits * byteBase + lowByte
+                let target = highBits * byteBase + lowByte
+                guard target >= headerSize && target < position else { throw ParseError.invalidNameBounds }
+                position = target
                 continue
             }
 
@@ -110,9 +123,7 @@ struct DNS {
             }
             let partStart = position + 1
             let partEnd = partStart + partLength
-            guard partEnd <= packet.count else {
-                throw ProxyError("DNS-метка выходит за границы пакета")
-            }
+            try checkBounds(partEnd)
             nameLength += partLength + 1
             guard nameLength < maxNameLength else {
                 throw ProxyError("Слишком длинное имя DNS")
@@ -120,7 +131,7 @@ struct DNS {
             guard let part = String(bytes: packet[partStart..<partEnd], encoding: .ascii) else {
                 throw ProxyError("Некорректные символы DNS-имени")
             }
-            nameParts.append(part)
+            nameParts.append(part.lowercased())
             position = partEnd
         }
     }
@@ -141,7 +152,8 @@ struct DNS {
         do {
             var cursor = headerSize
             let questionName = try readName(packet, cursor: &cursor)
-            let expectedName = expected.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            let domain = expected.hasSuffix(".") ? String(expected.dropLast()) : expected
+            let expectedName = domain.lowercased().split(separator: ".", omittingEmptySubsequences: false).map(String.init)
             guard questionName == expectedName else { return nil }
             guard cursor + 4 <= packet.count else { return nil }
             guard readUInt16(packet, at: cursor) == typeA else { return nil }
@@ -153,32 +165,37 @@ struct DNS {
 
             let answerCount = readUInt16(packet, at: 6)
             let isTruncated = (packet[2] & 0x02) != 0 //TC - усеченный ответ
-            var aliases: [String: String] = [:]
-            var addresses: [String: [[UInt8]]] = [:]
+            var aliases: [[String]: [String]] = [:]
+            var addresses: [[String]: [[UInt8]]] = [:]
 
             for _ in 0..<answerCount {
                 do {
                     let ownerName = try readName(packet, cursor: &cursor)
                     //тип 2, класс 2, TTL 4, длина данных 2
                     guard cursor + 10 <= packet.count else {
-                        throw ProxyError("Неполная DNS-запись")
+                        throw ParseError.truncated
                     }
                     let recordType = readUInt16(packet, at: cursor)
                     let recordClass = readUInt16(packet, at: cursor + 2)
                     let dataLength = readUInt16(packet, at: cursor + 8)
                     cursor += 10
+                    if recordClass == internetClass && recordType == typeA && dataLength != 4 {
+                        return nil
+                    }
                     let dataEnd = cursor + dataLength
                     guard dataEnd <= packet.count else {
-                        throw ProxyError("Неполные данные DNS-записи")
+                        throw ParseError.truncated
                     }
 
                     if recordClass == internetClass {
-                        if recordType == typeA && dataLength == 4 {
+                        if recordType == typeA {
+                            guard aliases[ownerName] == nil else { return nil }
                             addresses[ownerName, default: []].append(Array(packet[cursor..<dataEnd]))
                         }
                         if recordType == typeCNAME {
+                            guard addresses[ownerName] == nil else { return nil }
                             var aliasCursor = cursor
-                            let aliasName = try readName(packet, cursor: &aliasCursor)
+                            let aliasName = try readName(packet, cursor: &aliasCursor, end: dataEnd)
                             guard aliasCursor == dataEnd else {
                                 throw ProxyError("Некорректная длина CNAME")
                             }
@@ -189,14 +206,13 @@ struct DNS {
                         }
                     }
                     cursor = dataEnd
-                } catch {
-                    if isTruncated { break }
-                    return nil
+                } catch ParseError.truncated where isTruncated {
+                    break
                 }
             }
 
             var currentName = expectedName
-            var visitedNames = Set<String>()
+            var visitedNames = Set<[String]>()
             while visitedNames.insert(currentName).inserted {
                 if let ips = addresses[currentName] {
                     return .addresses(ips)

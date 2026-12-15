@@ -4,7 +4,7 @@ import Darwin
 
 final class Connection {
     private static let handshakeTimeout = 30.0
-    enum Stage { case greeting, request, dns, connecting, relay, closing }
+    enum Stage { case greeting, request, dns, connectQueued, connecting, relay, closing }
     let id: Int
     let client: Int32
     var remote: Int32 = -1
@@ -49,7 +49,9 @@ final class Proxy {
     private let acceptRetryDelay = 0.2
     private let maxAcceptsPerEvent = 64
     private let maxDNSReadsPerEvent = 64
+    private let maxDNSWritesPerEvent = 64
     private let maxIOOperationsPerEvent = 4
+    private let maxConnectAttemptsPerIteration = 16
     private let dnsSendRetryDelay = 0.2
     private let dnsQueueTimeout = 6.0
     private var dnsBuffer = [UInt8](repeating: 0, count: 65535)
@@ -65,12 +67,13 @@ final class Proxy {
     private let eventQueue: Int32
     private var watches: [Int32: Watch] = [:]
     private var nextWatchToken: UInt64 = 0
-    private var watchError: ProxyError?
+    private var watchError: Error?
     private var ready = [kevent64_s](repeating: kevent64_s(), count: 256)
 
     private var nextTimer = Double.infinity
     private var clientIDs: [Int] = []
     private var jobIDs: [UInt16] = []
+    private var pendingConnects: [Int] = []
 
     init(port: UInt16, dnsIP: String, dnsPort: UInt16) throws {
         listener = try makeSocket(SOCK_STREAM)
@@ -91,14 +94,15 @@ final class Proxy {
 
     func remove(_ c: Connection) {
         if let id = c.dnsID { removeDNS(id); c.dnsID = nil }
-        watch(c.client)
-        if c.remote >= 0 { watch(c.remote) }
+        watches.removeValue(forKey: c.client)
+        if c.remote >= 0 { watches.removeValue(forKey: c.remote) }
+        if c.stage == .connectQueued { pendingConnects.removeAll { $0 == c.id } }
         clients.removeValue(forKey: c.id)
         watchListener()
     }
     func fail(_ c: Connection, _ rep: UInt8) {
         if let id = c.dnsID { removeDNS(id); c.dnsID = nil }
-        if c.remote >= 0 { watch(c.remote); close(c.remote); c.remote = -1 }
+        if c.remote >= 0 { watches.removeValue(forKey: c.remote); close(c.remote); c.remote = -1 }
         c.upstream.clear()
         c.downstream.append([5, rep, 0, 1, 0, 0, 0, 0, 0, 0]) //сокс5, код ошибки, резерв поле, IPv4, нулевой адрес, нулевой порт
         c.stage = .closing; c.deadline = now() + closingTimeout
@@ -120,34 +124,43 @@ final class Proxy {
         c.addresses = addresses
         c.nextAddress = 0
         c.connectEnd = now() + connectTimeout
-        connectNext(c)
+        queueConnect(c, error: EHOSTUNREACH)
     }
-    private func connectNext(_ c: Connection, error: Int32 = EHOSTUNREACH) {
-        if c.remote >= 0 { watch(c.remote); close(c.remote); c.remote = -1 }
-        var lastError = error
-        while c.nextAddress < c.addresses.count && now() < c.connectEnd {
-            let ip = c.addresses[c.nextAddress]
-            c.nextAddress += 1
-            do {
-                c.remote = try makeSocket(SOCK_STREAM)
-                var a = try address(ip.map(String.init).joined(separator: "."), c.port)
-                let result = withAddress(&a) { connect(c.remote, $0, $1) }
-                if result == 0 { connected(c); return }
-                lastError = errno
-                if lastError == EINPROGRESS {
-                    c.stage = .connecting
-                    // Общие 15 секунд делятся между адресами: молчащий IP не занимает весь срок.
-                    c.deadline = min(c.connectEnd, now() + connectTimeout / Double(c.addresses.count))
-                    refresh(c)
-                    return
-                }
-                close(c.remote); c.remote = -1
-            } catch {
-                lastError = (error as? ProxyError)?.errorNumber ?? EIO
-                if c.remote >= 0 { close(c.remote); c.remote = -1 }
-            }
+    private func queueConnect(_ c: Connection, error: Int32) {
+        if c.remote >= 0 { watches.removeValue(forKey: c.remote); close(c.remote); c.remote = -1 }
+        guard c.nextAddress < c.addresses.count else { fail(c, code(error)); return }
+        guard now() < c.connectEnd else { fail(c, code(ETIMEDOUT)); return }
+        c.stage = .connectQueued
+        pendingConnects.append(c.id)
+    }
+    private func startPendingConnects() {
+        let batch = Array(pendingConnects.prefix(maxConnectAttemptsPerIteration))
+        pendingConnects.removeFirst(batch.count)
+        for id in batch {
+            guard let c = clients[id], c.stage == .connectQueued else { continue }
+            startConnect(c)
         }
-        fail(c, code(lastError))
+    }
+    private func startConnect(_ c: Connection) {
+        guard now() < c.connectEnd else { fail(c, code(ETIMEDOUT)); return }
+        let ip = c.addresses[c.nextAddress]
+        c.nextAddress += 1
+        do {
+            c.remote = try makeSocket(SOCK_STREAM)
+            var a = try address(ip.map(String.init).joined(separator: "."), c.port)
+            let result = withAddress(&a) { connect(c.remote, $0, $1) }
+            if result == 0 { connected(c); return }
+            let error = errno
+            if error == EINPROGRESS {
+                c.stage = .connecting
+                c.deadline = min(c.connectEnd, now() + connectTimeout / Double(c.addresses.count))
+                refresh(c)
+            } else {
+                queueConnect(c, error: error)
+            }
+        } catch {
+            queueConnect(c, error: (error as? ProxyError)?.errorNumber ?? EIO)
+        }
     }
     func code(_ error: Int32) -> UInt8 { //перевод системной ошибки в сокс5
         switch error {
@@ -198,7 +211,8 @@ final class Proxy {
                     let packet = try DNS.makeQuery(id: nextDNS, name: name)
                     c.stage = .dns; c.dnsID = nextDNS
                     jobs[nextDNS] = DNSJob(clientID: c.id, name: name, packet: packet)
-                    sendDNS(nextDNS)
+                    waitingDNS.insert(nextDNS)
+                    updateDNS(nextDNS)
                 } catch { fail(c, 4) }
             }
         }
@@ -282,7 +296,7 @@ final class Proxy {
         return false
     }
 
-    func sendDNS(_ id: UInt16) {
+    private func sendDNS(_ id: UInt16) {
         guard var job = jobs[id], job.queued, job.sendRetryAt <= now() else { return }
         defer { updateDNS(id) }
         guard now() < job.queueDeadline else {
@@ -298,15 +312,11 @@ final class Proxy {
             jobs[id] = job
         } else if n < 0 {
             let error = errno
-            if error == EAGAIN || error == EWOULDBLOCK {
-                waitingDNS.insert(id)
-                return
-            }
+            if error == EAGAIN || error == EWOULDBLOCK { return }
             switch error {
             case EACCES, EPERM, EBADF, ENOTSOCK, EINVAL, EMSGSIZE, EAFNOSUPPORT:
                 if let c = clients[job.clientID] { fail(c, 4) }
             default:
-                // В том числе EINTR: следующий вызов по таймеру, а не немедленный POLLOUT.
                 waitingDNS.remove(id)
                 job.sendRetryAt = now() + dnsSendRetryDelay
                 jobs[id] = job
@@ -332,7 +342,7 @@ final class Proxy {
         }
     }
 
-    private func changeFilter(_ fd: Int32, _ filter: Int32, enabled: Bool, token: UInt64) {
+    private func changeFilter(_ fd: Int32, _ filter: Int32, enabled: Bool, token: UInt64) throws {
         var change = kevent64_s()
         change.ident = UInt64(fd)
         change.filter = Int16(filter)
@@ -341,34 +351,44 @@ final class Proxy {
         while kevent64(eventQueue, &change, 1, nil, 0, 0, nil) < 0 {
             if errno == EINTR { continue }
             if !enabled && errno == ENOENT { return }
-            if watchError == nil { watchError = systemError("kevent64 change") }
-            return
+            throw systemError("kevent64 change")
         }
     }
     private func watch(_ fd: Int32, read: Bool = false, write: Bool = false,
-                       id: Int = -1, client: Bool = false) {
+                       id: Int = -1, client: Bool = false) throws {
         let previous = watches[fd]
         let wasReading = previous?.read ?? false
         let wasWriting = previous?.write ?? false
         guard read != wasReading || write != wasWriting else { return }
         if previous == nil { nextWatchToken += 1 }
         let token = previous?.token ?? nextWatchToken
-        if read != wasReading { changeFilter(fd, EVFILT_READ, enabled: read, token: token) }
-        if write != wasWriting { changeFilter(fd, EVFILT_WRITE, enabled: write, token: token) }
+        if read != wasReading { try changeFilter(fd, EVFILT_READ, enabled: read, token: token) }
+        if write != wasWriting { try changeFilter(fd, EVFILT_WRITE, enabled: write, token: token) }
         watches[fd] = read || write ? Watch(token: token, id: id, client: client, read: read, write: write) : nil
     }
+    private func watchShared(_ fd: Int32, read: Bool, write: Bool = false) {
+        do {
+            try watch(fd, read: read, write: write)
+        } catch {
+            if watchError == nil { watchError = error }
+        }
+    }
     private func watchListener() {
-        watch(listener, read: clients.count < maxClients && now() >= acceptAfter)
+        watchShared(listener, read: clients.count < maxClients && now() >= acceptAfter)
     }
     private func refresh(_ c: Connection) {
         guard clients[c.id] != nil else { return }
-        if c.stage != .relay && c.stage != .dns { nextTimer = min(nextTimer, c.deadline) }
-        watch(c.client, read: c.stage != .closing && !c.clientEOF && c.upstream.free > 0,
-              write: c.downstream.count > 0, id: c.id, client: true)
-        if c.remote >= 0 {
-            watch(c.remote, read: c.stage == .relay && !c.remoteEOF && c.downstream.free > 0,
-                  write: c.stage == .connecting || (c.stage == .relay && c.upstream.count > 0),
-                  id: c.id)
+        if c.stage != .relay && c.stage != .dns && c.stage != .connectQueued { nextTimer = min(nextTimer, c.deadline) }
+        do {
+            try watch(c.client, read: c.stage != .closing && !c.clientEOF && c.upstream.free > 0,
+                      write: c.downstream.count > 0, id: c.id, client: true)
+            if c.remote >= 0 {
+                try watch(c.remote, read: c.stage == .relay && !c.remoteEOF && c.downstream.free > 0,
+                          write: c.stage == .connecting || (c.stage == .relay && c.upstream.count > 0),
+                          id: c.id)
+            }
+        } catch {
+            remove(c)
         }
     }
     private func updateDNS(_ id: UInt16) {
@@ -377,12 +397,12 @@ final class Proxy {
                 ? job.queueDeadline : min(job.queueDeadline, job.sendRetryAt)
             nextTimer = min(nextTimer, time)
         }
-        watch(resolver, read: true, write: !waitingDNS.isEmpty)
+        watchShared(resolver, read: true, write: !waitingDNS.isEmpty)
     }
     private func removeDNS(_ id: UInt16) {
         jobs.removeValue(forKey: id)
         waitingDNS.remove(id)
-        watch(resolver, read: true, write: !waitingDNS.isEmpty)
+        watchShared(resolver, read: true, write: !waitingDNS.isEmpty)
     }
     func timers() {
         let time = now()
@@ -395,8 +415,8 @@ final class Proxy {
         clientIDs.append(contentsOf: clients.keys)
         for id in clientIDs {
             guard let c = clients[id] else { continue }
-            if c.stage != .relay && c.stage != .dns && c.deadline <= time {
-                if c.stage == .connecting { connectNext(c, error: ETIMEDOUT) }
+            if c.stage != .relay && c.stage != .dns && c.stage != .connectQueued && c.deadline <= time {
+                if c.stage == .connecting { queueConnect(c, error: ETIMEDOUT) }
                 else { remove(c) }
             }
             refresh(c)
@@ -408,7 +428,7 @@ final class Proxy {
             guard var job = jobs[id], let c = clients[job.clientID] else { continue }
             if job.queued {
                 if job.queueDeadline <= time { fail(c, 4) }
-                else if job.sendRetryAt <= time && !waitingDNS.contains(id) { sendDNS(id) }
+                else if job.sendRetryAt <= time { waitingDNS.insert(id) }
             } else if job.deadline <= time {
                 if job.attempts == maxDNSAttempts { fail(c, 4) }
                 else {
@@ -416,15 +436,15 @@ final class Proxy {
                     job.sendRetryAt = time
                     job.queueDeadline = time + dnsQueueTimeout
                     jobs[id] = job
-                    sendDNS(id)
+                    waitingDNS.insert(id)
                 }
             }
             updateDNS(id)
         }
     }
     private func waitForEvents() -> Int32 {
-        if nextTimer.isFinite {
-            let delay = max(0, nextTimer - now())
+        if !pendingConnects.isEmpty || nextTimer.isFinite {
+            let delay = pendingConnects.isEmpty ? max(0, nextTimer - now()) : 0
             let seconds = delay.rounded(.down)
             var timeout = timespec(tv_sec: Int(seconds), tv_nsec: Int((delay - seconds) * 1_000_000_000))
             return ready.withUnsafeMutableBufferPointer {
@@ -435,11 +455,22 @@ final class Proxy {
             kevent64(eventQueue, nil, 0, $0.baseAddress, Int32($0.count), 0, nil)
         }
     }
+    
+    private func writeDNS() { //лимит 64 днс отправки
+        dnsIDs.removeAll(keepingCapacity: true)
+        dnsIDs.append(contentsOf: waitingDNS.prefix(maxDNSWritesPerEvent))
+        for id in dnsIDs {
+            sendDNS(id)
+            if waitingDNS.contains(id) { break }
+        }
+    }
+    
     func run() throws {
         watchListener()
-        watch(resolver, read: true)
+        watchShared(resolver, read: true)
         while true {
             timers()
+            startPendingConnects()
             if let watchError { throw watchError }
             let result = waitForEvents()
             if result < 0 { if errno == EINTR { continue }; throw systemError("kevent64 wait") }
@@ -452,19 +483,14 @@ final class Proxy {
 
                 if fd == listener { acceptClients(); continue }
                 if fd == resolver {
-                    if reading { readDNS() }
-                    else {
-                        dnsIDs.removeAll(keepingCapacity: true)
-                        dnsIDs.append(contentsOf: waitingDNS)
-                        for id in dnsIDs { sendDNS(id) }
-                    }
+                    if reading { readDNS() } else { writeDNS() }
                     continue
                 }
                 guard let c = clients[watch.id], fd == (watch.client ? c.client : c.remote) else { continue }
                 if !watch.client && c.stage == .connecting {
                     var error: Int32 = 0, length = socklen_t(MemoryLayout<Int32>.size)
                     if getsockopt(c.remote, SOL_SOCKET, SO_ERROR, &error, &length) != 0 { error = errno }
-                    if error != 0 { connectNext(c, error: error) } else { connected(c) }
+                    if error != 0 { queueConnect(c, error: error) } else { connected(c) }
                 } else if reading {
                     read(c, client: watch.client)
                 } else {
