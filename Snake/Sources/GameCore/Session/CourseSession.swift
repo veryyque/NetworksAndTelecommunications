@@ -73,7 +73,6 @@ final class CourseSession {
     var earlyState: Wire? //состояние пришло до подтверждения подключения
     var bufferedState: Wire.StateMsg? //временно сохр
     var config: Snakes_V2_GameConfig?
-    var deputyOrder: Int32?
     var latestStatusSequence: Int64?
     var uncertainStatus: Snakes_V2_PlayerStatus?
     var lastOrder: Int32 = Constants.noStateOrder
@@ -168,7 +167,8 @@ final class CourseSession {
         guard let transport, let original = requests[joinSequence],
               case .join = original.message.type else { throw Failure("Исходный Join потерян") }
         let time = now
-        deadline = time + Constants.joinTimeoutMs
+        guard playerID == nil, time < deadline else { return }
+        // Повторный Join использует общий пятисекундный тайм-аут.
         triedEndpoints.insert(endpoint)
         server = endpoint
         incoming = ReplyWindow()
@@ -205,8 +205,13 @@ final class CourseSession {
 
     func steer(_ direction: Direction) {
         queue.async { [self] in
-            if let host { host.steer(direction); return }
-            guard playerID != nil, leaveSequence == nil else { return }
+            if let host {
+                guard host.game.players[host.id]?.body.isEmpty == false else { return }
+                host.steer(direction)
+                return
+            }
+            guard let playerID, leaveSequence == nil,
+                  lastGame?.players[Int(playerID)]?.body.isEmpty == false else { return }
             var command = Wire.SteerMsg()
             command.direction = LANHost.wireDirection(direction)
             if let steerSequence { requests.removeValue(forKey: steerSequence) }
@@ -258,7 +263,7 @@ final class CourseSession {
     //создаю ведущего
     private func becomeHost(_ game: Game, id: Int, inherited: Bool = false) {
         guard let transport else { return }
-        let baseOrder = inherited ? max(lastOrder, deputyOrder ?? lastOrder) : 0
+        let baseOrder = inherited ? lastOrder : 0
         let host = LANHost(game: game, id: id, order: baseOrder, sequence: sequence,
                            addresses: addresses, types: types, transport: transport, now: now,
                            notify: notify, stop: { [weak self] in self?.finish($0) })
@@ -286,7 +291,6 @@ final class CourseSession {
         print("[FAILOVER] switchMaster: я {\(failoverPeer(playerID))}, прежний MASTER {\(failoverPeer(masterID, at: server))}, новый MASTER {\(failoverPeer(id, at: endpoint))}; роли по последнему State")
         server = endpoint
         masterID = id
-        deputyOrder = nil
         incoming = ReplyWindow()
         lastReceived = now
         bufferedState = nil
@@ -339,18 +343,19 @@ final class CourseSession {
         let time = now
         if stopped { return }
 
-        if let until = joinRecoveryUntil {
-            if time >= until { finish("Вход в игру не подтверждён. Запрос отправлен на \(server.address):\(server.port).") }
+        // Подключение подтверждено после ACK на Join и получения конфигурации.
+        let awaitingJoin = playerID == nil || config == nil
+        if awaitingJoin, time >= deadline {
+            finish("Ведущий не прислал подтверждение Join или параметры игры за \(Constants.joinTimeoutSeconds) секунд")
             return
         }
 
-        if lastOrder < 0, time >= deadline {
-            if playerID == nil, target != nil, triedEndpoints.count == 1 {
-                joinRecoveryUntil = time + Constants.joinRecoveryMs
-            } else {
-                finish("Ведущий не прислал подтверждение, параметры игры или поле за \(Constants.joinTimeoutSeconds) секунд")
-            }
-            return
+        // Последние три секунды общего тайм-аута ищем новый адрес игры.
+        // Пока он не найден, продолжаем повторно отправлять исходный Join.
+        if playerID == nil, target != nil, triedEndpoints.count == 1,
+           joinRecoveryUntil == nil, time < deadline,
+           deadline - time <= Constants.joinRecoveryMs {
+            joinRecoveryUntil = deadline
         }
 
         if let leaveSequence, requests[leaveSequence]?.deadline ?? 0 <= time {
@@ -358,7 +363,7 @@ final class CourseSession {
             return
         }
 
-        if playerID != nil, time - lastReceived >= Constants.peerTimeoutMs {
+        if !awaitingJoin, time - lastReceived >= Constants.peerTimeoutMs {
             if leaveSequence != nil { finish("") } else { masterTimedOut() }
             return
         }
@@ -375,12 +380,12 @@ final class CourseSession {
             }
         }
 
-        if playerID != nil, leaveSequence == nil {
-            if config == nil, time - lastDiscover >= Constants.configPollMs {
-                _ = try? send(.discover(.init()), reliable: false)
-                lastDiscover = time
-            }
+        if leaveSequence == nil, config == nil, time - lastDiscover >= Constants.configPollMs {
+            _ = try? send(.discover(.init()), reliable: false)
+            lastDiscover = time
+        }
 
+        if playerID != nil, leaveSequence == nil {
             if now - lastSent >= Constants.pingMs, !requests.values.contains(where: { $0.isPing }) {
                 _ = try? send(.ping(.init()))
             }

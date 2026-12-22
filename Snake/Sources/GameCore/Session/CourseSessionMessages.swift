@@ -82,6 +82,9 @@ extension CourseSession {
             return
         }
 
+        // Не принимаем запоздалое подтверждение подключения после общего тайм-аута.
+        if (playerID == nil || config == nil), now >= deadline { return }
+
         if case let .announcement(catalog) = type {
             if config == nil, let game = catalog.games.first(where: { $0.gameName == gameName }),
                Self.validConfig(game.config) {
@@ -162,17 +165,6 @@ extension CourseSession {
             guard role.hasSenderRole || role.hasReceiverRole, role.stateOrder >= 0 else { return }
             acknowledge(message)
 
-            if role.hasReceiverRole, role.receiverRole == .deputy,
-               !role.hasSenderRole || role.senderRole == .master,
-               role.stateOrder > lastOrder, role.stateOrder > (deputyOrder ?? Constants.noStateOrder) {
-                deputyOrder = role.stateOrder
-                if let playerID, var game = lastGame {
-                    applyDeputyRole(to: &game, id: Int(playerID))
-                    lastGame = game
-                    notify(.snapshot(game, Int(playerID)))
-                }
-            }
-
             if role.hasSenderRole, role.senderRole == .normal, role.hasReceiverRole,
                role.receiverRole == .master, lastOrder < Int32.max, role.stateOrder == lastOrder + 1,
                let playerID, lastGame?.players[Int(playerID)]?.role == .deputy {
@@ -197,7 +189,9 @@ extension CourseSession {
     }
 
     func receiveRecoveryAnnouncement(_ bytes: Data, from endpoint: Endpoint) {
-        guard joinRecoveryUntil != nil, !triedEndpoints.contains(endpoint),
+        guard !stopped, host == nil, playerID == nil,
+              let until = joinRecoveryUntil, now < until,
+              !triedEndpoints.contains(endpoint),
               let message = try? Envelope.decode(bytes), case let .announcement(list) = message.type,
               let advertised = list.games.first(where: { $0.gameName == gameName }),
               Self.validConfig(advertised.config) else { return }
