@@ -168,7 +168,7 @@ final class CourseSession {
               case .join = original.message.type else { throw Failure("Исходный Join потерян") }
         let time = now
         guard playerID == nil, time < deadline else { return }
-        // Повторный Join использует общий пятисекундный тайм-аут.
+        
         triedEndpoints.insert(endpoint)
         server = endpoint
         incoming = ReplyWindow()
@@ -343,15 +343,12 @@ final class CourseSession {
         let time = now
         if stopped { return }
 
-        // Подключение подтверждено после ACK на Join и получения конфигурации.
         let awaitingJoin = playerID == nil || config == nil
         if awaitingJoin, time >= deadline {
             finish("Ведущий не прислал подтверждение Join или параметры игры за \(Constants.joinTimeoutSeconds) секунд")
             return
         }
 
-        // Последние три секунды общего тайм-аута ищем новый адрес игры.
-        // Пока он не найден, продолжаем повторно отправлять исходный Join.
         if playerID == nil, target != nil, triedEndpoints.count == 1,
            joinRecoveryUntil == nil, time < deadline,
            deadline - time <= Constants.joinRecoveryMs {
